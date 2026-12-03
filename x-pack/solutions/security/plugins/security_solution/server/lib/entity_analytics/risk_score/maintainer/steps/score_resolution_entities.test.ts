@@ -514,7 +514,7 @@ describe('score_resolution_entities', () => {
       ]);
       expect(pageTimings.summary().counters).toMatchObject({
         esqlRows: 2,
-        scoresMissingFromStore: 1,
+        targetsMissingFromStore: 1,
       });
     });
 

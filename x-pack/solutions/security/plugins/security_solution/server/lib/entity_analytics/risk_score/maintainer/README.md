@@ -54,11 +54,12 @@ capped by the observed maximum. Memory stays bounded as page counts grow. Discov
 empty terminal page contributes its request time and zero scored pages.
 
 Counters expose partial ES|QL responses, member-filter fallback, resolution member-fetch
-failures, scores whose entity is missing from the store, and acknowledged and failed writes.
-In the resolution stage, `scoresMissingFromStore` counts the targets of the page that the join
-did not find, and `esqlRows` minus that count is the number it found. A target missing from the
-store is still scored from its members. Completed writes remain observable when a subsequent
-operation fails. These observations preserve existing scoring and fallback behavior.
+failures, base scores whose entity is missing from the store, resolution targets missing from the
+store, and acknowledged and failed writes. `targetsMissingFromStore` counts the targets of a
+resolution page that the join did not find, and `esqlRows` minus that count is the number it found.
+A target missing from the store is still scored from its members. Completed writes remain
+observable when a subsequent operation fails. These observations preserve existing scoring and
+fallback behavior.
 
 ## Base scoring failures
 

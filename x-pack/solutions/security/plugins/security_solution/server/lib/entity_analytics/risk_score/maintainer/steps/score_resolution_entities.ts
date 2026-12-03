@@ -158,8 +158,10 @@ export const calculateResolutionEntityScores = async function* ({
     if (profileSummary) {
       pageTimings.recordProfile(profileSummary);
     }
+    const targetsMissingFromStore = parsedScores.length - targetEntities.size;
+    pageTimings.count('targetsMissingFromStore', targetsMissingFromStore);
     logger.debug(
-      `[resolution][page:${pagesProcessed}] parsed_scores=${parsedScores.length}, esql_rows=${esqlRows}, targets_in_store=${targetEntities.size}`
+      `[resolution][page:${pagesProcessed}] parsed_scores=${parsedScores.length}, esql_rows=${esqlRows}, targets_missing_from_store=${targetsMissingFromStore}`
     );
 
     let modifiedScores: EntityRiskScoreRecord[] = [];
@@ -481,7 +483,6 @@ const scoreResolutionPage = async ({
     parsedScores: rows.map(parseEsqlResolutionScoreRow(alertsIndex, sampleSize)),
     targetEntities: readStoreJoin(rows, RESOLUTION_SCORE_ROW_COLUMNS, 'entity.id'),
   }));
-  pageTimings.count('scoresMissingFromStore', parsedScores.length - targetEntities.size);
   return {
     parsedScores,
     targetEntities,
