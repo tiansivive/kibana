@@ -103,7 +103,7 @@ describe('score_resolution_entities', () => {
   beforeEach(() => {
     esClient = elasticsearchServiceMock.createScopedClusterClient().asCurrentUser;
     crudClient = {
-      listEntities: jest.fn(),
+      listEntities: jest.fn().mockResolvedValue({ entities: [] }),
       latestIndexName: jest.fn().mockResolvedValue(STORE_INDEX),
     } as unknown as EntityUpdateClient;
     logger = buildLogger();
@@ -543,26 +543,30 @@ describe('score_resolution_entities', () => {
       );
     });
 
-    it('still scores with the target modifiers when the member fetch fails, and counts the failure', async () => {
-      mockLookup({ pages: [['user:target-a']], aliasesByPage: [['user:alias-a1']] });
-      mockEsqlRows([
-        inStoreTargetRow('user:target-a', {
-          aliasId: 'user:alias-a1',
-          criticality: 'high_impact',
-        }),
-      ]);
-      jest.mocked(crudClient.listEntities).mockRejectedValueOnce(new Error('entity store down'));
+    it('fails the page when the members fetch fails, after the pages before it were scored', async () => {
+      mockLookup({
+        pages: [['user:target-a'], ['user:target-b']],
+        aliasesByPage: [['user:alias-a1'], ['user:alias-b1']],
+      });
+      mockEsqlRows([inStoreTargetRow('user:target-a', { aliasId: 'user:alias-a1' })]);
+      mockEsqlRows([inStoreTargetRow('user:target-b', { aliasId: 'user:alias-b1' })]);
+      mockAliasFetch();
+      const failure = new Error('entity store down');
+      jest.mocked(crudClient.listEntities).mockRejectedValueOnce(failure);
       const pageTimings = createPageStepTimings();
+      const pages = scoreTargets({ pageTimings });
 
-      const [[score]] = await run({ pageTimings });
+      const first = await pages.next();
+      await expect(pages.next()).rejects.toBe(failure);
 
-      expect(score.modifiers).toEqual([
-        expect.objectContaining({
-          type: 'asset_criticality',
-          metadata: { criticality_level: 'high_impact', contributor_euid: 'user:target-a' },
-        }),
-      ]);
-      expect(pageTimings.summary().counters).toMatchObject({ entityFetchFailures: 1 });
+      expect(first.value).toHaveLength(1);
+      const { counters, laterPages } = pageTimings.summary();
+      expect(counters).toMatchObject({ entityFetchFailures: 1 });
+      expect(laterPages?.steps).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tags: ['entity', 'fetch'], calls: 1, failures: 1 }),
+        ])
+      );
     });
   });
 

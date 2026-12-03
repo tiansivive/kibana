@@ -172,11 +172,11 @@ export const calculateResolutionEntityScores = async function* ({
       const memberEntities = await pageTimings.time(['entity', 'fetch'], () =>
         fetchEntitiesByIds({
           onError: () => pageTimings.count('entityFetchFailures', 1),
+          strict: true,
           crudClient,
           entityIds: [...allMemberIds],
           logger,
-          errorContext:
-            'Error fetching entities for resolution modifier application. Resolution scoring will proceed without modifiers',
+          errorContext: 'Error fetching the group members for resolution scoring',
         })
       );
       logger.debug(

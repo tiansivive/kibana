@@ -16,6 +16,8 @@ interface FetchEntitiesByIdsParams {
   logger: ScopedLogger;
   errorContext: string;
   onError?: () => void;
+  /** Rethrows a failure instead of returning an empty map. */
+  strict?: boolean;
 }
 
 const normalizeWatchlists = (value: unknown): string[] => {
@@ -66,6 +68,7 @@ export const fetchEntitiesByIds = async ({
   logger,
   errorContext,
   onError,
+  strict = false,
 }: FetchEntitiesByIdsParams): Promise<Map<string, RiskScoreModifierEntity>> => {
   const entityMap = new Map<string, RiskScoreModifierEntity>();
 
@@ -101,6 +104,9 @@ export const fetchEntitiesByIds = async ({
     entityMap.clear();
     onError?.();
     logger.warn(`${errorContext}: ${error}`);
+    if (strict) {
+      throw error;
+    }
   }
 
   return entityMap;

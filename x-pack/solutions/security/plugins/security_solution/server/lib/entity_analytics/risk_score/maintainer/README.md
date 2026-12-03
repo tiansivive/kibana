@@ -69,18 +69,16 @@ scores of entities missing from the store.
 ## Resolution scoring failures
 
 A resolution scoring query that fails, target join included, fails the page and the resolution
-stage. The pages before the failed one keep their writes. The scoring step writes nothing for the
-failed page or the pages after it. A single-entity recalculation rejects with the error.
+stage. A failed fetch of the group members fails the page in the same way, and `entityFetchFailures`
+counts it. The pages before the failed one keep their writes. The scoring step writes nothing for
+the failed page or the pages after it. A single-entity recalculation rejects with the error.
 
 In a full run, the maintainer marks the run as error and continues with the later stages, unlike
 base scoring, which rethrows. Unless the run was aborted or reset-to-zero is disabled, reset-to-zero
 then writes a zero for every resolution score whose latest score is above 0 and whose latest run ID
 differs from the current run. That covers the targets of the failed page and of every later page,
-and any other stale scores, up to 10,000 per run. Any thrown resolution error already led to this,
-and a failed join is one more way to reach it.
-
-A failed member fetch does not fail the page. The page is scored with the targets' own modifiers and
-without those of their members, and `entityFetchFailures` counts it.
+and any other stale scores, up to 10,000 per run. Any thrown resolution error already led to this.
+A failed join or a failed fetch of the group members is one more way to reach it.
 
 ## Process health
 
