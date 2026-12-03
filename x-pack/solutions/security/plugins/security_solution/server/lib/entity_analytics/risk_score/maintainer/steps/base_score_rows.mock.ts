@@ -27,27 +27,31 @@ const RISK_INPUT =
 
 const DEFAULT_SOURCES = '1:okta';
 
-const STORE_DOCUMENT_TIMESTAMP = '2026-01-01T00:00:00.000Z';
+export const STORE_DOCUMENT_TIMESTAMP = '2026-01-01T00:00:00.000Z';
 
-interface RowCells {
-  sources?: string | string[];
+export interface StoreCells {
   criticality?: unknown;
   watchlists?: unknown;
+  documentTimestamp?: unknown;
 }
 
-export const joinedRow = (
-  entityId: string,
-  cells: RowCells & { documentTimestamp?: unknown } = {}
-): unknown[] => [
+interface RowCells extends StoreCells {
+  sources?: string | string[];
+}
+
+export const joinedCells = (groupCell: unknown, entityId: string, cells: StoreCells): unknown[] => [
   1,
   0.5,
   RISK_INPUT,
-  cells.sources ?? DEFAULT_SOURCES,
+  groupCell,
   entityId,
   cells.documentTimestamp ?? null,
   cells.criticality ?? null,
   cells.watchlists ?? null,
 ];
+
+export const joinedRow = (entityId: string, cells: RowCells = {}): unknown[] =>
+  joinedCells(cells.sources ?? DEFAULT_SOURCES, entityId, cells);
 
 export const inStoreRow = (entityId: string, cells: RowCells = {}): unknown[] =>
   joinedRow(entityId, { ...cells, documentTimestamp: STORE_DOCUMENT_TIMESTAMP });

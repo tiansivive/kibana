@@ -5,11 +5,12 @@
  * 2.0.
  */
 
-import type { SearchResponse } from '@elastic/elasticsearch/lib/api/types';
+import type { FieldValue, SearchResponse } from '@elastic/elasticsearch/lib/api/types';
 import { elasticsearchServiceMock } from '@kbn/core/server/mocks';
 import { createPageStepTimings } from '../instrumentation/page_step_timings';
 import type { ElasticsearchClient } from '@kbn/core/server';
 import type { EntityUpdateClient } from '@kbn/entity-store/server';
+import type { WatchlistObject } from '../../../../../../common/api/entity_analytics/watchlists/management/common.gen';
 import { EntityType } from '../../../../../../common/entity_analytics/types';
 import { MAX_RESOLUTION_TARGETS_PER_PAGE } from '../../constants';
 import {
@@ -22,6 +23,9 @@ import {
   MAX_RESOLUTION_PAGE_MEMBERS,
 } from './resolution_member_filter';
 import type { ScopedLogger } from '../utils/with_log_context';
+import { inStoreTargetRow, notInStoreTargetRow } from './resolution_score_rows.mock';
+
+const STORE_INDEX = '.entities.v2.latest.default-00001';
 
 const buildLogger = (): ScopedLogger =>
   ({
@@ -98,7 +102,10 @@ describe('score_resolution_entities', () => {
 
   beforeEach(() => {
     esClient = elasticsearchServiceMock.createScopedClusterClient().asCurrentUser;
-    crudClient = { listEntities: jest.fn() } as unknown as EntityUpdateClient;
+    crudClient = {
+      listEntities: jest.fn(),
+      latestIndexName: jest.fn().mockResolvedValue(STORE_INDEX),
+    } as unknown as EntityUpdateClient;
     logger = buildLogger();
     (esClient.esql.query as jest.Mock).mockResolvedValue({ values: [] });
   });
@@ -391,6 +398,171 @@ describe('score_resolution_entities', () => {
           }),
         ],
       ]);
+    });
+  });
+
+  describe('target store join', () => {
+    const watchlistConfigs = new Map<string, WatchlistObject>([
+      ['wl-target', { id: 'wl-target', name: 'vip', managed: false, riskModifier: 1.5 }],
+      ['wl-alias', { id: 'wl-alias', name: 'contractors', managed: false, riskModifier: 1.2 }],
+    ]);
+    const mockAliasFetch = () =>
+      jest.mocked(crudClient.listEntities).mockResolvedValueOnce({
+        entities: [
+          {
+            entity: {
+              id: 'user:alias-a1',
+              attributes: { watchlists: ['wl-alias'] },
+              relationships: { resolution: { resolved_to: 'user:target-a' } },
+            },
+            asset: { criticality: 'low_impact' },
+          },
+        ],
+      });
+
+    const scoreTargets = (
+      overrides: Partial<Parameters<typeof calculateResolutionEntityScores>[0]> = {}
+    ) =>
+      calculateResolutionEntityScores({
+        pageTimings: createPageStepTimings(),
+        esClient,
+        crudClient,
+        logger,
+        entityType: EntityType.user,
+        alertsIndex: '.alerts-security.alerts-default',
+        lookupIndex: '.entity_analytics.risk_score.lookup-default',
+        pageSize: 10_000,
+        sampleSize: 1000,
+        now: '2026-01-01T00:00:00.000Z',
+        calculationRunId: 'run-1',
+        watchlistConfigs,
+        alertFilters: [],
+        ...overrides,
+      });
+    const run = (overrides: Partial<Parameters<typeof calculateResolutionEntityScores>[0]> = {}) =>
+      collectPages(scoreTargets(overrides));
+
+    const mockEsqlRows = (values: unknown[][]) =>
+      jest
+        .mocked(esClient.esql.query)
+        .mockResolvedValueOnce({ columns: [], values: values as FieldValue[][] });
+
+    it('joins the resolved entity store index in the query of a full run and of a targeted run', async () => {
+      mockLookup({ pages: [['user:target-a']] });
+      await run();
+      mockLookup({ pages: [['user:target-a']] });
+      await run({ targetEntityIds: ['user:target-a'] });
+
+      const queries = jest.mocked(esClient.esql.query).mock.calls.map(([{ query }]) => query);
+      expect(queries).toHaveLength(2);
+      for (const query of queries) {
+        expect(query).toContain(`LOOKUP JOIN ${STORE_INDEX}`);
+      }
+    });
+
+    it('takes the target modifiers from its joined row and requests only the members from the entity store', async () => {
+      mockLookup({ pages: [['user:target-a']], aliasesByPage: [['user:alias-a1']] });
+      mockEsqlRows([
+        inStoreTargetRow('user:target-a', {
+          aliasId: 'user:alias-a1',
+          criticality: 'extreme_impact',
+          watchlists: ['wl-target'],
+        }),
+      ]);
+      mockAliasFetch();
+
+      const [[score]] = await run();
+
+      expect(crudClient.listEntities).toHaveBeenCalledTimes(1);
+      expect(crudClient.listEntities).toHaveBeenCalledWith(
+        expect.objectContaining({ filter: { terms: { 'entity.id': ['user:alias-a1'] } } })
+      );
+      expect(score.modifiers).toEqual([
+        expect.objectContaining({
+          type: 'asset_criticality',
+          metadata: { criticality_level: 'extreme_impact', contributor_euid: 'user:target-a' },
+        }),
+        expect.objectContaining({ type: 'watchlist', metadata: { watchlist_id: 'wl-target' } }),
+        expect.objectContaining({ type: 'watchlist', metadata: { watchlist_id: 'wl-alias' } }),
+      ]);
+    });
+
+    it('scores a target missing from the store from its members and counts it', async () => {
+      mockLookup({
+        pages: [['user:target-a', 'user:target-b']],
+        aliasesByPage: [['user:alias-a1']],
+      });
+      mockEsqlRows([
+        notInStoreTargetRow('user:target-a', 'user:alias-a1'),
+        inStoreTargetRow('user:target-b', { criticality: 'medium_impact' }),
+      ]);
+      mockAliasFetch();
+      const pageTimings = createPageStepTimings();
+
+      const [scores] = await run({ pageTimings });
+
+      expect(scores.map(({ id_value: id }) => id)).toStrictEqual([
+        'user:target-a',
+        'user:target-b',
+      ]);
+      expect(scores[0].modifiers).toEqual([
+        expect.objectContaining({
+          type: 'asset_criticality',
+          metadata: { criticality_level: 'low_impact', contributor_euid: 'user:alias-a1' },
+        }),
+        expect.objectContaining({ type: 'watchlist', metadata: { watchlist_id: 'wl-alias' } }),
+      ]);
+      expect(pageTimings.summary().counters).toMatchObject({
+        esqlRows: 2,
+        scoresMissingFromStore: 1,
+      });
+    });
+
+    it('fails the page when the query fails, after the pages before it were scored', async () => {
+      mockLookup({
+        pages: [['user:target-a'], ['user:target-b']],
+        aliasesByPage: [['user:alias-a1'], ['user:alias-b1']],
+      });
+      mockEsqlRows([inStoreTargetRow('user:target-a', { aliasId: 'user:alias-a1' })]);
+      const failure = new Error('verification_exception: Unknown index');
+      jest.mocked(esClient.esql.query).mockRejectedValueOnce(failure);
+      const pageTimings = createPageStepTimings({ profile: false });
+      const pages = scoreTargets({ pageTimings });
+
+      const first = await pages.next();
+      await expect(pages.next()).rejects.toBe(failure);
+
+      expect(first.value).toHaveLength(1);
+      expect(crudClient.listEntities).toHaveBeenCalledTimes(1);
+      const { laterPages } = pageTimings.summary();
+      expect(laterPages?.steps).toEqual(
+        expect.arrayContaining([expect.objectContaining({ tags: ['esql'], calls: 1, failures: 1 })])
+      );
+      expect(laterPages?.steps).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ tags: ['entity', 'fetch'] })])
+      );
+    });
+
+    it('still scores with the target modifiers when the member fetch fails, and counts the failure', async () => {
+      mockLookup({ pages: [['user:target-a']], aliasesByPage: [['user:alias-a1']] });
+      mockEsqlRows([
+        inStoreTargetRow('user:target-a', {
+          aliasId: 'user:alias-a1',
+          criticality: 'high_impact',
+        }),
+      ]);
+      jest.mocked(crudClient.listEntities).mockRejectedValueOnce(new Error('entity store down'));
+      const pageTimings = createPageStepTimings();
+
+      const [[score]] = await run({ pageTimings });
+
+      expect(score.modifiers).toEqual([
+        expect.objectContaining({
+          type: 'asset_criticality',
+          metadata: { criticality_level: 'high_impact', contributor_euid: 'user:target-a' },
+        }),
+      ]);
+      expect(pageTimings.summary().counters).toMatchObject({ entityFetchFailures: 1 });
     });
   });
 

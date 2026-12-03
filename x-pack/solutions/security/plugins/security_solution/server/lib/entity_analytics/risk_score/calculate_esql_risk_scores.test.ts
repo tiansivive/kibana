@@ -8,6 +8,10 @@
 import { EntityType } from '../../../../common/search_strategy';
 import { JOINED_ROW_COLUMNS, STORE_COLUMNS } from './maintainer/steps/base_score_rows.mock';
 import {
+  RESOLUTION_JOINED_ROW_COLUMNS,
+  RESOLUTION_STORE_COLUMNS,
+} from './maintainer/steps/resolution_score_rows.mock';
+import {
   buildEuidRuntimeMappingWithStoredFieldFastPath,
   getBaseScoreESQL,
   getBaseScoreWithStoreJoinESQL,
@@ -15,9 +19,19 @@ import {
   getResolutionCompositeQuery,
   getResolutionScoreESQLByIds,
   getResolutionScoreESQLByRange,
+  getResolutionScoreWithTargetJoinESQLByIds,
+  getResolutionScoreWithTargetJoinESQLByRange,
 } from './calculate_esql_risk_scores';
 
 describe('Calculate risk scores with ESQL', () => {
+  const entityStoreIndex = '.entities.v2.latest.default-00001';
+  const alertsIndex = '.alerts-security.alerts-default';
+  const queryLines = (query: string) =>
+    query
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+
   describe('getEuidCompositeQuery', () => {
     it('sets ignore_unavailable so a missing per-space alerts index behaves as empty', () => {
       const query = getEuidCompositeQuery(EntityType.host, [], { index: 'alerts-*', pageSize: 1 });
@@ -341,9 +355,7 @@ describe('Calculate risk scores with ESQL', () => {
     });
 
     describe('getBaseScoreWithStoreJoinESQL', () => {
-      const entityStoreIndex = '.entities.v2.latest.default-00001';
       const bounds = { lower: 'host:abel', upper: 'host:zuzanna' };
-      const alertsIndex = '.alerts-security.alerts-default';
       const buildJoinedQuery = () =>
         getBaseScoreWithStoreJoinESQL(
           EntityType.host,
@@ -353,11 +365,6 @@ describe('Calculate risk scores with ESQL', () => {
           alertsIndex,
           entityStoreIndex
         );
-      const queryLines = (query: string) =>
-        query
-          .split('\n')
-          .map((line) => line.trim())
-          .filter(Boolean);
 
       it('leaves the query of getBaseScoreESQL without a join', () => {
         const query = getBaseScoreESQL(EntityType.host, bounds, 10000, 3500, alertsIndex);
@@ -395,6 +402,74 @@ describe('Calculate risk scores with ESQL', () => {
           'entity.id',
         ]);
       });
+    });
+  });
+
+  describe('resolution scoring with the target join', () => {
+    const lookupIndex = '.entity_analytics.risk_score.lookup-default';
+    const buildByRange = () =>
+      getResolutionScoreWithTargetJoinESQLByRange(
+        EntityType.host,
+        { lower: 'host:abel', upper: 'host:zuzanna' },
+        'run-1',
+        10000,
+        3500,
+        alertsIndex,
+        lookupIndex,
+        entityStoreIndex
+      );
+    const buildByIds = () =>
+      getResolutionScoreWithTargetJoinESQLByIds(
+        EntityType.host,
+        ['host:abel', 'host:zuzanna'],
+        10000,
+        3500,
+        alertsIndex,
+        lookupIndex,
+        entityStoreIndex
+      );
+
+    it('joins the entity store on the target ID as the last step, after the page LIMIT, in both variants', () => {
+      for (const query of [buildByRange(), buildByIds()]) {
+        const lines = queryLines(query);
+
+        expect(lines.slice(lines.indexOf('| LIMIT 3500'))).toStrictEqual([
+          '| LIMIT 3500',
+          '| RENAME resolution_target_id AS entity.id',
+          `| LOOKUP JOIN ${entityStoreIndex} ON entity.id`,
+          `| KEEP ${RESOLUTION_JOINED_ROW_COLUMNS.join(', ')}`,
+        ]);
+      }
+    });
+
+    it('keeps the STATS aliases in order, followed by the renamed group key', () => {
+      const query = buildByRange();
+      const [keepLine] = queryLines(query).filter((line) => line.startsWith('| KEEP'));
+      const keptColumns = keepLine.replace('| KEEP ', '').split(', ');
+      const storeColumns: readonly string[] = RESOLUTION_STORE_COLUMNS;
+      const stats = query.slice(query.indexOf('| STATS'), query.indexOf('| SORT'));
+      const statsAliases = queryLines(stats).flatMap((line) => /^(\w+) = /.exec(line)?.[1] ?? []);
+
+      expect(stats).toMatch(/BY resolution_target_id\s*$/);
+      expect(keptColumns.filter((column) => !storeColumns.includes(column))).toStrictEqual([
+        ...statsAliases,
+        'entity.id',
+      ]);
+    });
+
+    it('rejects an entity store index that could break out of the join clause', () => {
+      expect(() =>
+        getResolutionScoreWithTargetJoinESQLByRange(
+          EntityType.host,
+          { upper: 'host:zuzanna' },
+          'run-1',
+          10000,
+          3500,
+          alertsIndex,
+          lookupIndex,
+          'store | DROP asset.criticality'
+        )
+      ).toThrow('is not a valid index expression');
     });
   });
 

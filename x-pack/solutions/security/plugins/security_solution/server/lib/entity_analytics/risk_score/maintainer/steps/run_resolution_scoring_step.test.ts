@@ -58,6 +58,14 @@ async function* scorePages(
   return pages.length;
 }
 
+async function* scoreThenFail(
+  page: EntityRiskScoreRecord[],
+  failure: Error
+): AsyncGenerator<EntityRiskScoreRecord[], number> {
+  yield page;
+  throw failure;
+}
+
 describe('runResolutionScoringStep', () => {
   let esClient: ElasticsearchClient;
   let crudClient: EntityUpdateClient;
@@ -144,6 +152,40 @@ describe('runResolutionScoringStep', () => {
       skippedReason: 'lookup_empty',
       scores: {},
     });
+  });
+
+  it('rejects with the failure of a page and keeps the pages written before it', async () => {
+    const failure = new Error('verification_exception: Unknown index');
+    jest
+      .mocked(calculateResolutionEntityScores)
+      .mockReturnValue(scoreThenFail([createRiskScore({ id_value: 'host:target-1' })], failure));
+    jest.mocked(persistScoresToRiskIndex).mockResolvedValue(1);
+
+    await expect(
+      runResolutionScoringStep({
+        pageTimings: createPageStepTimings(),
+        esClient,
+        crudClient,
+        logger,
+        entityType: EntityType.host,
+        alertsIndex: '.alerts-security.alerts-default',
+        lookupIndex: '.entity_analytics.risk_score.lookup-default',
+        pageSize: 1000,
+        sampleSize: 1000,
+        now: '2026-01-01T00:00:00.000Z',
+        calculationRunId: 'run-1',
+        watchlistConfigs: new Map(),
+        writer: {} as unknown as RiskEngineDataWriter,
+        targetEntityIds: ['host:target-1', 'host:target-2'],
+        alertFilters: [],
+      })
+    ).rejects.toBe(failure);
+
+    expect(persistScoresToRiskIndex).toHaveBeenCalledTimes(1);
+    expect(persistScoresToRiskIndex).toHaveBeenCalledWith(
+      expect.objectContaining({ scores: [expect.objectContaining({ id_value: 'host:target-1' })] })
+    );
+    expect(buildZeroResolutionScores).not.toHaveBeenCalled();
   });
 
   describe('entity store refresh', () => {
