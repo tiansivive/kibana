@@ -75,11 +75,9 @@ counts it. The pages before the failed one keep their writes. The scoring step w
 the failed page or the pages after it. A single-entity recalculation rejects with the error.
 
 In a full run, the maintainer marks the run as error and continues with the later stages, unlike
-base scoring, which rethrows. Unless the run was aborted or reset-to-zero is disabled, reset-to-zero
-then writes a zero for every resolution score whose latest score is above 0 and whose latest run ID
-differs from the current run. That covers the targets of the failed page and of every later page,
-and any other stale scores, up to 10,000 per run. Any thrown resolution error already led to this.
-A failed join or a failed fetch of the group members is one more way to reach it.
+base scoring, which rethrows. Reset-to-zero then skips the resolution scores in that run, so the
+targets of the failed page and of every later page keep their previous scores. The base scores are
+reset as before.
 
 ## Process health
 

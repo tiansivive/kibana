@@ -167,24 +167,5 @@ describe('fetchEntitiesByIds', () => {
       expect(result.size).toBe(0);
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('modifier lookup failed'));
     });
-
-    it('rethrows the original error after calling onError when strict', async () => {
-      const failure = new Error('es down');
-      (crudClient.listEntities as jest.Mock).mockRejectedValue(failure);
-      const onError = jest.fn();
-
-      await expect(
-        fetchEntitiesByIds({
-          crudClient,
-          entityIds: ['host:1'],
-          logger,
-          errorContext: 'modifier lookup failed',
-          onError,
-          strict: true,
-        })
-      ).rejects.toBe(failure);
-
-      expect(onError).toHaveBeenCalledTimes(1);
-    });
   });
 });

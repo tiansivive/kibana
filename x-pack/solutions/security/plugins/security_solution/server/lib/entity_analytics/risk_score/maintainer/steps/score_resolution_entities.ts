@@ -481,7 +481,7 @@ const scoreResolutionPage = async ({
   pageTimings.count('partialResponses', Number(esqlResponse.is_partial === true));
   const { parsedScores, targetEntities } = pageTimings.timeSync(['parse'], () => ({
     parsedScores: rows.map(parseEsqlResolutionScoreRow(alertsIndex, sampleSize)),
-    targetEntities: readStoreJoin(rows, RESOLUTION_SCORE_ROW_COLUMNS, 'entity.id'),
+    targetEntities: readStoreJoin(rows, RESOLUTION_SCORE_ROW_COLUMNS),
   }));
   return {
     parsedScores,

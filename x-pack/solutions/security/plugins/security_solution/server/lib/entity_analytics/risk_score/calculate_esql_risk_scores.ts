@@ -268,6 +268,7 @@ export const RESOLUTION_SCORE_ROW_COLUMNS = [
   'contributing_entities_raw',
   'entity.id',
   ...STORE_JOIN_FIELDS,
+  // A target that points to another target should not exist, so this column can probably be removed.
   'entity.relationships.resolution.resolved_to',
 ] as const;
 
@@ -394,7 +395,6 @@ export const getResolutionScoreESQLByRange = (
   });
 };
 
-/** Extends the explicit-ID resolution query with a join of each page target to its entity store document. */
 export const getResolutionScoreWithTargetJoinESQLByIds = (
   entityType: EntityType,
   resolutionTargetIds: string[],
@@ -418,7 +418,6 @@ export const getResolutionScoreWithTargetJoinESQLByIds = (
     RESOLUTION_SCORE_ROW_COLUMNS
   );
 
-/** Extends the target-range resolution query with a join of each page target to its entity store document. */
 export const getResolutionScoreWithTargetJoinESQLByRange = (
   entityType: EntityType,
   bounds: { lower?: string; upper: string },

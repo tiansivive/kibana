@@ -183,7 +183,7 @@ describe('createRiskScoreMaintainer run', () => {
     );
   });
 
-  it('reports a failed resolution stage as an error and still reaches reset-to-zero', async () => {
+  it('reports a failed resolution stage as an error and resets only the base scores', async () => {
     jest
       .mocked(runResolutionScoringStep)
       .mockRejectedValue(new Error('verification_exception: Unknown index'));
@@ -198,7 +198,7 @@ describe('createRiskScoreMaintainer run', () => {
         errorKind: 'unexpected',
       })
     );
-    expect(callOrder).toContain('resetToZero');
+    expect(resetToZero).toHaveBeenCalledWith(expect.objectContaining({ skipResolution: true }));
   });
 
   it('skips the entity store refresh when the run is aborted after the base stage', async () => {

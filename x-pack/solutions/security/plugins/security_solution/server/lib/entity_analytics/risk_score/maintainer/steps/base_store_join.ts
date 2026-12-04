@@ -11,4 +11,4 @@ import type { RiskScoreModifierEntity } from './pipeline_types';
 
 /** Returns the entities of a joined base score page that exist in the store, keyed by entity ID. */
 export const readBaseStoreJoin = (rows: unknown[][]): Map<string, RiskScoreModifierEntity> =>
-  readStoreJoin(rows, BASE_SCORE_ROW_COLUMNS, 'entity.id');
+  readStoreJoin(rows, BASE_SCORE_ROW_COLUMNS);

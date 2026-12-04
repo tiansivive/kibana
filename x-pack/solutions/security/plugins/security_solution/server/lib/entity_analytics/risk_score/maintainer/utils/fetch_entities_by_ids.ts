@@ -6,6 +6,7 @@
  */
 
 import type { EntityUpdateClient } from '@kbn/entity-store/server';
+import { CriticalityLevels } from '../../../../../../common/entity_analytics/asset_criticality/constants';
 import type { EntityStoreModifierSource, RiskScoreModifierEntity } from '../steps/pipeline_types';
 import type { ScopedLogger } from './with_log_context';
 import { MAX_ENTITY_SEARCH_PAGE_SIZE } from '../../constants';
@@ -43,6 +44,9 @@ export const normalizeModifierEntity = (
 
   const watchlists = normalizeWatchlists(entity.entity?.attributes?.watchlists);
   const resolvedTo = entity.entity?.relationships?.resolution?.resolved_to;
+  const criticality = Object.values(CriticalityLevels).find(
+    (level) => level === entity.asset?.criticality
+  );
 
   return {
     entity: {
@@ -57,7 +61,7 @@ export const normalizeModifierEntity = (
       },
     },
     asset: {
-      criticality: entity.asset?.criticality,
+      criticality,
     },
   };
 };

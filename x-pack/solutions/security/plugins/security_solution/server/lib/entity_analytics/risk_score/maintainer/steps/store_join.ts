@@ -5,41 +5,38 @@
  * 2.0.
  */
 
-import {
-  AssetCriticalityLevelEnum,
-  type AssetCriticalityLevel,
-} from '../../../../../../common/api/entity_analytics/asset_criticality/common.gen';
 import { STORE_PRESENCE_FIELD } from '../../calculate_esql_risk_scores';
 import { normalizeModifierEntity } from '../utils/fetch_entities_by_ids';
 import type { RiskScoreModifierEntity } from './pipeline_types';
 
-/** Returns the entities of a joined score page that exist in the store, keyed by the ID column. */
-export function readStoreJoin<Column extends string>(
+/** Returns the entities of a joined score page that exist in the store, keyed by entity ID. */
+export function readStoreJoin(
   rows: unknown[][],
-  columns: readonly Column[],
-  idColumn: NoInfer<Column>
+  columns: readonly string[]
 ): Map<string, RiskScoreModifierEntity> {
-  const names: readonly string[] = columns;
-  const idIndex = names.indexOf(idColumn);
-  const presenceIndex = names.indexOf(STORE_PRESENCE_FIELD);
-  const criticalityIndex = names.indexOf('asset.criticality');
-  const watchlistsIndex = names.indexOf('entity.attributes.watchlists');
-  const resolvedToIndex = names.indexOf('entity.relationships.resolution.resolved_to');
+  const positions = new Map(columns.map((name, index): [string, number] => [name, index]));
+  const cell = (row: unknown[], name: string): unknown => {
+    const position = positions.get(name);
+    return position === undefined ? undefined : row[position];
+  };
   const entities = new Map<string, RiskScoreModifierEntity>();
 
   for (const row of rows) {
-    const entityId = row[idIndex];
-    if (typeof entityId === 'string' && entityId !== '' && row[presenceIndex] != null) {
-      const criticality = row[criticalityIndex];
+    const entityId = cell(row, 'entity.id');
+    if (
+      typeof entityId === 'string' &&
+      entityId !== '' &&
+      cell(row, STORE_PRESENCE_FIELD) != null
+    ) {
       const entity = normalizeModifierEntity({
         entity: {
           id: entityId,
-          attributes: { watchlists: row[watchlistsIndex] },
+          attributes: { watchlists: cell(row, 'entity.attributes.watchlists') },
           relationships: {
-            resolution: { resolved_to: resolvedToIndex === -1 ? undefined : row[resolvedToIndex] },
+            resolution: { resolved_to: cell(row, 'entity.relationships.resolution.resolved_to') },
           },
         },
-        asset: { criticality: isCriticalityLevel(criticality) ? criticality : undefined },
+        asset: { criticality: cell(row, 'asset.criticality') },
       });
       if (entity) {
         entities.set(entityId, entity);
@@ -48,11 +45,4 @@ export function readStoreJoin<Column extends string>(
   }
 
   return entities;
-}
-
-const CRITICALITY_LEVELS = new Set<string>(Object.values(AssetCriticalityLevelEnum));
-
-// This check is a set lookup and not the zod schema, because it runs for every row of every page.
-function isCriticalityLevel(value: unknown): value is AssetCriticalityLevel {
-  return typeof value === 'string' && CRITICALITY_LEVELS.has(value);
 }
