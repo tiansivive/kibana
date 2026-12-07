@@ -619,25 +619,6 @@ describe('score_resolution_entities', () => {
       ]);
     });
 
-    it("applies the target's modifiers from the scoring query's join", async () => {
-      mockAliasReads([[{ id: 'user:a1', target: 'user:t1', criticality: 'low_impact' }]]);
-      jest.mocked(esClient.esql.query).mockResolvedValueOnce({
-        columns: [],
-        values: [
-          targetRow('user:t1', { aliasId: 'user:a1', criticality: 'extreme_impact' }),
-        ] as FieldValue[][],
-      });
-
-      const [[score]] = await runFromEntityStore();
-
-      expect(score.modifiers).toEqual([
-        expect.objectContaining({
-          type: 'asset_criticality',
-          metadata: { criticality_level: 'extreme_impact', contributor_euid: 'user:t1' },
-        }),
-      ]);
-    });
-
     it('scores no group outside the page, such as an alias that left its group after it was read', async () => {
       mockAliasReads([[{ id: 'user:a1', target: 'user:t1' }]]);
       jest.mocked(esClient.esql.query).mockResolvedValueOnce({

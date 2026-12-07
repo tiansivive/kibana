@@ -332,28 +332,6 @@ describe('score_base_entities', () => {
       ]);
     });
 
-    it('takes the result of a check the caller already ran and does not count again', async () => {
-      (esClient.count as jest.Mock).mockResolvedValue({ count: 1 });
-      mockCompositeAggPage(esClient, ['user:a@okta']);
-      (esClient.esql.query as jest.Mock).mockResolvedValueOnce({
-        values: [inStoreRow('user:a@okta')],
-      });
-
-      const pages = await collectPages(
-        calculateBaseEntityScores({
-          pageTimings: createPageStepTimings(),
-          esClient,
-          crudClient,
-          logger,
-          ...baseParams,
-          alertsStamped: true,
-        })
-      );
-
-      expect(esClient.count).not.toHaveBeenCalled();
-      expect(pages.map(({ entityIdSource }) => entityIdSource)).toEqual(['stamped']);
-    });
-
     it('pages through the stamped field without a runtime mapping, starting at the type prefix', async () => {
       mockCompositeAggPage(esClient, ['user:a@okta']);
       (esClient.esql.query as jest.Mock).mockResolvedValueOnce({

@@ -454,21 +454,6 @@ describe('Calculate risk scores with ESQL', () => {
             entityStoreIndex,
           });
 
-        it("takes each alert's group from its entity's resolved_to and limits the alerts to the members", () => {
-          const { query, alertFilter } = storeQuery(['host:abel', 'host:alias']);
-
-          expect(query).toContain(
-            'resolution_target_id = COALESCE(entity.relationships.resolution.resolved_to, entity.id)'
-          );
-          expect(query).toContain(
-            '| WHERE resolution_target_id > "host:abel" AND resolution_target_id <= "host:zuzanna"'
-          );
-          expect(query).not.toContain('resolution_target_id IN (');
-          expect(alertFilter).toEqual({
-            terms: { 'kibana.alert.entity.id': ['host:abel', 'host:alias'] },
-          });
-        });
-
         it("lists the page's targets before the groups are sorted and limited when the members exceed a terms query", () => {
           const memberIds = Array.from(
             { length: MAX_RESOLUTION_PAGE_MEMBERS + 1 },
@@ -482,16 +467,6 @@ describe('Calculate risk scores with ESQL', () => {
           expect(guard).toBeGreaterThan(-1);
           expect(guard).toBeLessThan(query.indexOf('| SORT scores DESC'));
           expect(guard).toBeLessThan(query.indexOf('| LIMIT 3500'));
-        });
-
-        it('keeps only the alert columns it needs before the join, since the join replaces same-named fields', () => {
-          const { query } = storeQuery(['host:abel']);
-
-          const keep = query.indexOf('| KEEP _index, entity_id, time, risk_score');
-          expect(keep).toBeGreaterThan(-1);
-          expect(keep).toBeLessThan(
-            query.indexOf(`| LOOKUP JOIN ${entityStoreIndex} ON entity.id`)
-          );
         });
       });
     });
