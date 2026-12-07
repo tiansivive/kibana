@@ -110,8 +110,8 @@ export interface EuidCompositeAggregation {
  * 4. STATs alert_count, scores (MV_PSERIES_WEIGHTED_SUM), risk_inputs, source_alert_counts BY entity_id.
  *    Each `source_alert_counts` value is `<alert count>:<source>`, so the counts are exact per source.
  *
- * Column order: [alert_count, scores, risk_inputs, source_alert_counts, entity_id]
- * This order must match buildBaseScoreRiskScoreBucket().
+ * Column order: [alert_count, scores, risk_inputs, source_alert_counts, entity_id].
+ * `parseEsqlBaseScoreRow` reads the row by position.
  */
 export const getBaseScoreESQL = (
   entityType: EntityType,
@@ -206,6 +206,71 @@ export const getBaseScoreESQL = (
 
   return query;
 };
+
+/** Extends the base score query with a join of each page entity to its entity store document. */
+export const getBaseScoreWithStoreJoinESQL = (
+  entityType: EntityType,
+  bounds: { lower?: string; upper?: string },
+  sampleSize: number,
+  pageSize: number,
+  index: string,
+  entityStoreIndex: string
+): string =>
+  appendStoreJoin(
+    getBaseScoreESQL(entityType, bounds, sampleSize, pageSize, index),
+    entityStoreIndex,
+    'entity_id',
+    BASE_SCORE_ROW_COLUMNS
+  );
+
+/** The join follows the page `LIMIT`, so it looks up one page of entities and not every alert group. */
+function appendStoreJoin(
+  query: string,
+  entityStoreIndex: string,
+  groupKey: string,
+  columns: readonly string[]
+): string {
+  assertValidEsqlSourceIndex(entityStoreIndex);
+
+  return `${query.trimEnd()}
+    | RENAME ${groupKey} AS entity.id
+    | LOOKUP JOIN ${entityStoreIndex} ON entity.id
+    | KEEP ${columns.join(', ')}
+  `;
+}
+
+/**
+ * `LOOKUP JOIN` returns no match flag, so a null value in this column marks a row without a store
+ * document. Every entity store write path sets `@timestamp`, and `STATS` drops every other
+ * `@timestamp` column before the join, so the column after the join is the store document's.
+ */
+export const STORE_PRESENCE_FIELD = '@timestamp';
+
+const STORE_JOIN_FIELDS = [
+  STORE_PRESENCE_FIELD,
+  'asset.criticality',
+  'entity.attributes.watchlists',
+] as const;
+
+export const BASE_SCORE_ROW_COLUMNS = [
+  'alert_count',
+  'scores',
+  'risk_inputs',
+  'source_alert_counts',
+  'entity.id',
+  ...STORE_JOIN_FIELDS,
+] as const;
+
+export const RESOLUTION_SCORE_ROW_COLUMNS = [
+  'alert_count',
+  'scores',
+  'risk_inputs',
+  'contributing_entities_raw',
+  'entity.id',
+  ...STORE_JOIN_FIELDS,
+  // A target that points to another target should not exist, so this column can probably be removed.
+  'entity.relationships.resolution.resolved_to',
+] as const;
 
 export const getResolutionCompositeQuery = (
   entityType: EntityType,
@@ -329,6 +394,54 @@ export const getResolutionScoreESQLByRange = (
     lookupIndex,
   });
 };
+
+export const getResolutionScoreWithTargetJoinESQLByIds = (
+  entityType: EntityType,
+  resolutionTargetIds: string[],
+  sampleSize: number,
+  pageSize: number,
+  alertsIndex: string,
+  lookupIndex: string,
+  entityStoreIndex: string
+): string =>
+  appendStoreJoin(
+    getResolutionScoreESQLByIds(
+      entityType,
+      resolutionTargetIds,
+      sampleSize,
+      pageSize,
+      alertsIndex,
+      lookupIndex
+    ),
+    entityStoreIndex,
+    'resolution_target_id',
+    RESOLUTION_SCORE_ROW_COLUMNS
+  );
+
+export const getResolutionScoreWithTargetJoinESQLByRange = (
+  entityType: EntityType,
+  bounds: { lower?: string; upper: string },
+  calculationRunId: string,
+  sampleSize: number,
+  pageSize: number,
+  alertsIndex: string,
+  lookupIndex: string,
+  entityStoreIndex: string
+): string =>
+  appendStoreJoin(
+    getResolutionScoreESQLByRange(
+      entityType,
+      bounds,
+      calculationRunId,
+      sampleSize,
+      pageSize,
+      alertsIndex,
+      lookupIndex
+    ),
+    entityStoreIndex,
+    'resolution_target_id',
+    RESOLUTION_SCORE_ROW_COLUMNS
+  );
 
 const buildResolutionScoreESQL = ({
   entityType,
