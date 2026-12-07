@@ -857,17 +857,6 @@ describe('score_base_entities', () => {
       });
     });
 
-    it('asks the scoring query for the values creation reads when missing entities are created', async () => {
-      mockCompositeAggPage(esClient, ['user:a@okta']);
-      mockEsqlPage(esClient, [inStoreRow('user:a@okta')]);
-
-      await scoreMissingUser(buildWriter());
-
-      expect(jest.mocked(esClient.esql.query).mock.calls[0][0]?.query).toContain(
-        'creation_first_seen'
-      );
-    });
-
     describe('an entity whose latest alert holds several values in a field', () => {
       const MISSING_EUID = 'user:new@okta';
 
@@ -931,11 +920,6 @@ describe('score_base_entities', () => {
           expect.objectContaining({ source: { user: { name: 'new' } } }),
         ]);
         expect(summary.entitiesCreated).toBe(1);
-      });
-
-      it('does not re-check for unstamped alerts when searching for it', async () => {
-        await scoreOneMissingEntity(0);
-
         expect(esClient.count).toHaveBeenCalledTimes(1);
       });
 

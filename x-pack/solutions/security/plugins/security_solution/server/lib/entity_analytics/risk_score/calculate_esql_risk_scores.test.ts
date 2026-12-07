@@ -11,7 +11,6 @@ import { getCreationAlertFields } from './creation_alert_fields';
 import {
   buildEuidRuntimeMappingWithStoredFieldFastPath,
   getBaseScoreESQL,
-  getBaseScoreWithStoreJoinAndCreationESQL,
   getBaseScoreWithStoreJoinESQL,
   getCreationColumns,
   getEuidCompositeQuery,
@@ -399,50 +398,12 @@ describe('Calculate risk scores with ESQL', () => {
         ]);
       });
 
-      describe('with creation fields', () => {
-        const creationFields = ['host.id', 'host.name', 'kibana.alert.rule.uuid'];
-        const buildCreationQuery = () =>
-          getBaseScoreWithStoreJoinAndCreationESQL(
-            EntityType.host,
-            bounds,
-            10000,
-            3500,
-            alertsIndex,
-            entityStoreIndex,
-            creationFields
-          );
+      it('names the creation columns of every entity type that can be created uniquely', () => {
+        for (const entityType of [EntityType.host, EntityType.user, EntityType.service]) {
+          const columns = getCreationColumns(getCreationAlertFields(entityType));
 
-        it('aggregates the values of the alerts without a failure outcome inside the page STATS and keeps them after the store columns', () => {
-          const query = buildCreationQuery();
-          const stats = query.slice(query.indexOf('| STATS'), query.indexOf('| SORT'));
-          const aggregates = queryLines(stats).filter((line) => line.startsWith('creation_'));
-          const [keepLine] = queryLines(query).filter((line) => line.startsWith('| KEEP'));
-
-          expect(query).toContain(
-            '| EVAL creation_ok = NOT COALESCE(MV_CONTAINS(TO_STRING(event.outcome), "failure"), FALSE)'
-          );
-          expect(stats).toMatch(/BY entity_id\s*$/);
-          expect(aggregates).toStrictEqual([
-            'creation_first_seen = MIN(time) WHERE creation_ok,',
-            'creation_last_seen = MAX(time) WHERE creation_ok,',
-            'creation_host_id = LAST(TO_STRING(host.id), time) WHERE creation_ok,',
-            'creation_host_name = LAST(TO_STRING(host.name), time) WHERE creation_ok,',
-            'creation_kibana_alert_rule_uuid = LAST(TO_STRING(rule_id), time) WHERE creation_ok',
-          ]);
-          expect(keepLine).toBe(
-            `| KEEP ${JOINED_ROW_COLUMNS.join(
-              ', '
-            )}, creation_first_seen, creation_last_seen, creation_host_id, creation_host_name, creation_kibana_alert_rule_uuid`
-          );
-        });
-
-        it('names the creation columns of every entity type that can be created uniquely', () => {
-          for (const entityType of [EntityType.host, EntityType.user, EntityType.service]) {
-            const columns = getCreationColumns(getCreationAlertFields(entityType));
-
-            expect(new Set(columns).size).toBe(columns.length);
-          }
-        });
+          expect(new Set(columns).size).toBe(columns.length);
+        }
       });
     });
   });

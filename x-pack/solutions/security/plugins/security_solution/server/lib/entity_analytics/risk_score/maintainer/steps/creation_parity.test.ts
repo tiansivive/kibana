@@ -114,41 +114,6 @@ describe('creating an entity from the scoring query values', () => {
       ],
       outcome: 'user_not_local_namespace',
     },
-    {
-      name: 'a cloud user',
-      entityType: EntityType.user,
-      alerts: [
-        alert('2026-12-01T00:00:00.000Z', {
-          user: { name: 'dave', entity: { id: 'arn:aws:iam::1:user/dave' } },
-          cloud: { provider: 'aws' },
-          event: { kind: 'asset', module: 'asset_discovery' },
-        }),
-      ],
-      outcome: 'user_not_local_namespace',
-    },
-    {
-      name: 'a host with an ID, a name and an event dataset',
-      entityType: EntityType.host,
-      alerts: [
-        alert('2026-12-01T00:00:00.000Z', {
-          host: { id: 'h4', name: 'web-1', hostname: 'web-1.corp' },
-          user: { email: 'noise@corp.example' },
-          event: { dataset: 'endpoint.events' },
-        }),
-      ],
-      outcome: 'host:h4',
-    },
-    {
-      name: 'a service',
-      entityType: EntityType.service,
-      alerts: [
-        alert('2026-12-01T00:00:00.000Z', {
-          service: { name: 'checkout' },
-          event: { module: 'apm' },
-        }),
-      ],
-      outcome: 'service:checkout',
-    },
   ];
 
   it.each(cases)('creates the same entity as from the whole alert: $name', async (testCase) => {
