@@ -54,3 +54,24 @@ export const inStoreRow = (entityId: string, cells: RowCells = {}): unknown[] =>
 
 export const notInStoreRow = (entityId: string, cells: Pick<RowCells, 'sources'> = {}): unknown[] =>
   joinedRow(entityId, cells);
+
+export const CREATION_FIRST_SEEN = '2025-12-01T00:00:00.000Z';
+export const CREATION_LAST_SEEN = '2025-12-05T00:00:00.000Z';
+
+interface CreationCells {
+  firstSeen?: string | null;
+  lastSeen?: string | null;
+  /** Alert field values by field name; fields left out are null. */
+  values?: Record<string, unknown>;
+}
+
+export const notInStoreRowWithCreation = (
+  entityId: string,
+  creationFields: readonly string[],
+  creation: CreationCells
+): unknown[] => [
+  ...notInStoreRow(entityId),
+  creation.firstSeen === undefined ? CREATION_FIRST_SEEN : creation.firstSeen,
+  creation.lastSeen === undefined ? CREATION_LAST_SEEN : creation.lastSeen,
+  ...creationFields.map((field) => creation.values?.[field] ?? null),
+];

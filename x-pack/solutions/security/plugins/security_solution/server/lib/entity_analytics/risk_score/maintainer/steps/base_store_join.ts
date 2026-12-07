@@ -35,7 +35,7 @@ export function readBaseStoreJoin(rows: unknown[][]): Map<string, RiskScoreModif
   return entities;
 }
 
-function findColumnIndexes() {
+export function findColumnIndexes() {
   return {
     idIndex: BASE_SCORE_ROW_COLUMNS.indexOf('entity.id'),
     presenceIndex: BASE_SCORE_ROW_COLUMNS.indexOf(STORE_PRESENCE_FIELD),

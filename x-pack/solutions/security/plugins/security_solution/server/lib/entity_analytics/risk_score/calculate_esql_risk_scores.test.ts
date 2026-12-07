@@ -7,10 +7,12 @@
 
 import { EntityType } from '../../../../common/search_strategy';
 import { JOINED_ROW_COLUMNS, STORE_COLUMNS } from './maintainer/steps/base_score_rows.mock';
+import { getCreationAlertFields } from './creation_alert_fields';
 import {
   buildEuidRuntimeMappingWithStoredFieldFastPath,
   getBaseScoreESQL,
   getBaseScoreWithStoreJoinESQL,
+  getCreationColumns,
   getEuidCompositeQuery,
   getResolutionCompositeQuery,
   getResolutionScoreESQLByIds,
@@ -394,6 +396,14 @@ describe('Calculate risk scores with ESQL', () => {
           ...statsAliases,
           'entity.id',
         ]);
+      });
+
+      it('names the creation columns of every entity type that can be created uniquely', () => {
+        for (const entityType of [EntityType.host, EntityType.user, EntityType.service]) {
+          const columns = getCreationColumns(getCreationAlertFields(entityType));
+
+          expect(new Set(columns).size).toBe(columns.length);
+        }
       });
     });
   });

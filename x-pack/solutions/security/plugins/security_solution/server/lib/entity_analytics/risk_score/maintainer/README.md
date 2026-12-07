@@ -29,6 +29,12 @@ ES|QL requests, row parsing, entity reads, modifiers, entity creation and both w
 Base scoring reads the entity store inside its ES|QL request, by joining the lookup-mode store
 index to each page's scores. That cost belongs to the `esql` step, and base pages have no entity
 read step. Resolution scoring still reads entities in a separate step.
+When missing entities are created, the same request also returns the alert values creation needs,
+for every entity on the page. That cost belongs to the `esql` step as well, and the `entity` and
+`create` step covers only building the requests and the entity store write. An entity whose
+latest alert holds several values in a creation field is the exception: Elasticsearch sorts the
+values of a field, while creation reads the first one stored in the alert, so that entity's alert
+is searched inside the `create` step.
 Request wall time includes client scheduling, serialization, transport and response decoding.
 `esTookMs` is the accumulated duration reported by Elasticsearch for responses that expose it.
 The difference includes all of that client-side and transport work.
@@ -57,8 +63,9 @@ operation fails. These observations preserve existing scoring and fallback behav
 ## Base scoring failures
 
 A failed base scoring query fails the page and the base stage, whether or not create-if-missing is
-enabled. This includes a failed entity store join. The scores of a failed page are never treated as
-scores of entities missing from the store.
+enabled. This includes a failed entity store join and the creation values the query returns. The
+scores of a failed page are never treated as scores of entities missing from the store. A failed
+alert search for a multi-valued entity skips that entity only, and the next run tries again.
 
 ## Process health
 

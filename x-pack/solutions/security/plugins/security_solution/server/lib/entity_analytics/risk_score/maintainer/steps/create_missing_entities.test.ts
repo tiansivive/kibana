@@ -11,6 +11,7 @@ import type { EntityUpdateClient } from '@kbn/entity-store/server';
 import { EntityType } from '../../../../../../common/entity_analytics/types';
 import type { EntityRiskScoreRecord } from '../../../../../../common/api/entity_analytics/common';
 import { createMissingEntities } from './create_missing_entities';
+import type { BaseCreationDocs } from './base_creation_docs';
 import type { ScopedLogger } from '../utils/with_log_context';
 
 const buildLogger = (): ScopedLogger =>
@@ -41,22 +42,16 @@ const buildScore = (
 
 const DEFAULT_MOCK_FIRST_SEEN = '2025-12-01T00:00:00.000Z';
 
-const mockAlertDocsResponse = (
-  esClient: ElasticsearchClient,
-  docsByEuid: Record<string, Record<string, unknown>>
-) => {
-  (esClient.search as jest.Mock).mockResolvedValueOnce({
-    aggregations: {
-      by_entity_id: {
-        buckets: Object.entries(docsByEuid).map(([key, source]) => ({
-          key,
-          latest: { hits: { hits: [{ _source: source }] } },
-          first_seen: { value_as_string: DEFAULT_MOCK_FIRST_SEEN },
-        })),
-      },
-    },
-  });
-};
+const buildCreationDocs = (
+  sourcesByEuid: Record<string, Record<string, unknown>> = {},
+  multiValued: string[] = []
+): BaseCreationDocs =>
+  new Map([
+    ...Object.entries(sourcesByEuid).map(
+      ([euid, source]) => [euid, { source, firstSeen: DEFAULT_MOCK_FIRST_SEEN }] as const
+    ),
+    ...multiValued.map((euid) => [euid, 'multi_valued'] as const),
+  ]);
 
 describe('createMissingEntities', () => {
   let esClient: ElasticsearchClient;
@@ -83,6 +78,7 @@ describe('createMissingEntities', () => {
       logger,
       ...baseParams,
       missingScores: [],
+      creationDocs: buildCreationDocs(),
     });
 
     expect(result).toEqual({
@@ -95,15 +91,14 @@ describe('createMissingEntities', () => {
     expect(crudClient.createEntitiesFromSource).not.toHaveBeenCalled();
   });
 
-  it('skips scores with no representative alert document without calling the CRUD client', async () => {
-    mockAlertDocsResponse(esClient, {});
-
+  it('skips scores with no alert values to create from without calling the CRUD client', async () => {
     const result = await createMissingEntities({
       esClient,
       crudClient,
       logger,
       ...baseParams,
       missingScores: [buildScore('user:phantom@host1@local')],
+      creationDocs: buildCreationDocs(),
     });
 
     expect(result.skipped).toEqual([
@@ -113,9 +108,12 @@ describe('createMissingEntities', () => {
     expect(crudClient.createEntitiesFromSource).not.toHaveBeenCalled();
   });
 
-  it('forwards a create request per resolved document with the risk fields, provenance stamp, expectedEntityId, and firstSeen', async () => {
-    const source = { user: { name: 'alice' }, host: { id: 'host-1' } };
-    mockAlertDocsResponse(esClient, { 'user:alice@host-1@local': source });
+  it('forwards a create request per entity with the scoring query values, the risk fields, the provenance stamp, expectedEntityId, and firstSeen, and searches no alerts', async () => {
+    const source = {
+      'user.name': 'alice',
+      'host.id': 'host-1',
+      '@timestamp': '2025-12-05T00:00:00.000Z',
+    };
     (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
       created: ['user:alice@host-1@local'],
       alreadyExists: [],
@@ -135,6 +133,7 @@ describe('createMissingEntities', () => {
       logger,
       ...baseParams,
       missingScores: [score],
+      creationDocs: buildCreationDocs({ 'user:alice@host-1@local': source }),
     });
 
     expect(crudClient.createEntitiesFromSource).toHaveBeenCalledWith([
@@ -151,16 +150,13 @@ describe('createMissingEntities', () => {
         },
       },
     ]);
+    expect(esClient.search).not.toHaveBeenCalled();
     expect(result.created).toEqual(['user:alice@host-1@local']);
     expect(result.skipped).toEqual([]);
     expect(result.failed).toEqual([]);
   });
 
   it('surfaces already-exists ids from a bulk-create race separately from created ids', async () => {
-    mockAlertDocsResponse(esClient, {
-      'user:a@host1@local': { user: { name: 'a' }, host: { id: 'host1' } },
-      'user:b@host2@local': { user: { name: 'b' }, host: { id: 'host2' } },
-    });
     (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
       created: ['user:a@host1@local'],
       alreadyExists: ['user:b@host2@local'],
@@ -174,6 +170,10 @@ describe('createMissingEntities', () => {
       logger,
       ...baseParams,
       missingScores: [buildScore('user:a@host1@local'), buildScore('user:b@host2@local')],
+      creationDocs: buildCreationDocs({
+        'user:a@host1@local': { 'user.name': 'a', 'host.id': 'host1' },
+        'user:b@host2@local': { 'user.name': 'b', 'host.id': 'host2' },
+      }),
     });
 
     expect(result.created).toEqual(['user:a@host1@local']);
@@ -183,9 +183,6 @@ describe('createMissingEntities', () => {
   });
 
   it('surfaces policy-skipped candidates from the CRUD client under skipped', async () => {
-    mockAlertDocsResponse(esClient, {
-      'user:idp@okta': { user: { name: 'idp' }, event: { module: 'okta' } },
-    });
     (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
       created: [],
       alreadyExists: [],
@@ -199,6 +196,7 @@ describe('createMissingEntities', () => {
       logger,
       ...baseParams,
       missingScores: [buildScore('user:idp@okta')],
+      creationDocs: buildCreationDocs({ 'user:idp@okta': { 'user.name': 'idp' } }),
     });
 
     expect(result.created).toEqual([]);
@@ -207,9 +205,6 @@ describe('createMissingEntities', () => {
   });
 
   it('surfaces write failures from the CRUD client under failed, distinct from policy skips', async () => {
-    mockAlertDocsResponse(esClient, {
-      'user:idp@okta': { user: { name: 'idp' } },
-    });
     (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
       created: [],
       alreadyExists: [],
@@ -223,6 +218,7 @@ describe('createMissingEntities', () => {
       logger,
       ...baseParams,
       missingScores: [buildScore('user:idp@okta')],
+      creationDocs: buildCreationDocs({ 'user:idp@okta': { 'user.name': 'idp' } }),
     });
 
     expect(result.skipped).toEqual([]);
@@ -230,10 +226,6 @@ describe('createMissingEntities', () => {
   });
 
   it('combines no_alert_document skips with policy skips and write failures from the CRUD client', async () => {
-    mockAlertDocsResponse(esClient, {
-      'user:idp@okta': { user: { name: 'idp' } },
-      'user:mismatch@host1@local': { user: { name: 'mismatch' }, host: { id: 'host1' } },
-    });
     (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
       created: [],
       alreadyExists: [],
@@ -251,6 +243,10 @@ describe('createMissingEntities', () => {
         buildScore('user:mismatch@host1@local'),
         buildScore('user:no-doc@host1@local'),
       ],
+      creationDocs: buildCreationDocs({
+        'user:idp@okta': { 'user.name': 'idp' },
+        'user:mismatch@host1@local': { 'user.name': 'mismatch', 'host.id': 'host1' },
+      }),
     });
 
     expect(result.skipped).toEqual([
@@ -260,78 +256,62 @@ describe('createMissingEntities', () => {
     expect(result.failed).toEqual([{ euid: 'user:mismatch@host1@local', reason: 'euid_mismatch' }]);
   });
 
-  describe('alert lookup mode', () => {
-    const missingScores = [buildScore('user:alice@host-1@local')];
-
-    beforeEach(() => {
-      esClient.search = jest
-        .fn()
-        .mockResolvedValue({ aggregations: { by_entity_id: { buckets: [] } } });
+  it('searches the alerts of only the multi-valued entities and creates the others from the scoring query values', async () => {
+    const multiValuedEuid = 'user:alice@host-1@local';
+    const otherEuid = 'user:bob@host-2@local';
+    const alertSource = { user: { name: 'alice' }, host: { id: ['host-1', 'host-0'] } };
+    esClient.search = jest.fn().mockResolvedValue({
+      aggregations: {
+        by_entity_id: {
+          buckets: [
+            {
+              key: multiValuedEuid,
+              latest: { hits: { hits: [{ _source: alertSource }] } },
+              first_seen: { value_as_string: DEFAULT_MOCK_FIRST_SEEN },
+            },
+          ],
+        },
+      },
+    });
+    (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
+      created: [multiValuedEuid, otherEuid],
+      alreadyExists: [],
+      skipped: [],
+      failed: [],
     });
 
-    it('looks representative alerts up by the stored entity ID when base scoring used it', async () => {
-      await createMissingEntities({
-        esClient,
-        crudClient,
-        logger,
-        ...baseParams,
-        entityIdSource: 'stamped',
-        missingScores,
-      });
+    await createMissingEntities({
+      esClient,
+      crudClient,
+      logger,
+      ...baseParams,
+      entityIdSource: 'stamped',
+      missingScores: [buildScore(multiValuedEuid), buildScore(otherEuid)],
+      creationDocs: buildCreationDocs(
+        { [otherEuid]: { 'user.name': 'bob', 'host.id': 'host-2' } },
+        [multiValuedEuid]
+      ),
+    });
 
-      expect(esClient.search).toHaveBeenCalledTimes(1);
-      expect(esClient.search).toHaveBeenCalledWith(
-        expect.not.objectContaining({ runtime_mappings: expect.anything() }),
-        expect.anything()
-      );
-      expect(esClient.search).toHaveBeenCalledWith(
-        expect.objectContaining({
-          query: expect.objectContaining({
-            bool: expect.objectContaining({
-              filter: [{ terms: { 'kibana.alert.entity.id': ['user:alice@host-1@local'] } }],
-            }),
+    expect(esClient.search).toHaveBeenCalledTimes(1);
+    expect(esClient.search).toHaveBeenCalledWith(
+      expect.not.objectContaining({ runtime_mappings: expect.anything() }),
+      expect.anything()
+    );
+    expect(esClient.search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: expect.objectContaining({
+          bool: expect.objectContaining({
+            filter: [{ terms: { 'kibana.alert.entity.id': [multiValuedEuid] } }],
           }),
-          aggs: {
-            by_entity_id: expect.objectContaining({
-              terms: {
-                field: 'kibana.alert.entity.id',
-                size: 1,
-                include: ['user:alice@host-1@local'],
-              },
-            }),
-          },
         }),
-        expect.anything()
-      );
-    });
-
-    it('looks representative alerts up by the derived entity ID when base scoring derived it', async () => {
-      await createMissingEntities({
-        esClient,
-        crudClient,
-        logger,
-        ...baseParams,
-        entityIdSource: 'derived',
-        missingScores,
-      });
-
-      expect(esClient.search).toHaveBeenCalledTimes(1);
-      expect(esClient.search).toHaveBeenCalledWith(
-        expect.objectContaining({
-          runtime_mappings: { entity_id: expect.objectContaining({ type: 'keyword' }) },
-          query: expect.objectContaining({
-            bool: expect.objectContaining({
-              filter: [{ terms: { entity_id: ['user:alice@host-1@local'] } }],
-            }),
-          }),
-          aggs: {
-            by_entity_id: expect.objectContaining({
-              terms: { field: 'entity_id', size: 1 },
-            }),
-          },
-        }),
-        expect.anything()
-      );
-    });
+      }),
+      expect.anything()
+    );
+    const requests = jest.mocked(crudClient.createEntitiesFromSource).mock.calls[0][0];
+    expect(requests.map(({ expectedEntityId, source }) => [expectedEntityId, source])).toEqual([
+      [multiValuedEuid, alertSource],
+      [otherEuid, { 'user.name': 'bob', 'host.id': 'host-2' }],
+    ]);
   });
 });

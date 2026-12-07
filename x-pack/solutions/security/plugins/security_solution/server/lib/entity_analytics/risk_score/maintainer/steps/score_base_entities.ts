@@ -14,6 +14,7 @@ import type { RiskEngineDataWriter } from '../../risk_engine_data_writer';
 import {
   getEuidCompositeQuery,
   getBaseScoreWithStoreJoinESQL,
+  getBaseScoreWithStoreJoinAndCreationESQL,
   type EuidCompositeAggregation,
 } from '../../calculate_esql_risk_scores';
 import {
@@ -25,6 +26,9 @@ import { RISK_SCORING_REQUEST_TIMEOUT } from '../../constants';
 import type { ParsedRiskScore } from './parse_esql_row';
 import { parseEsqlBaseScoreRow } from './parse_esql_row';
 import { readBaseStoreJoin } from './base_store_join';
+import { readBaseCreationDocs } from './base_creation_docs';
+import type { BaseCreationDocs } from './base_creation_docs';
+import { getCreationAlertFields } from '../../creation_alert_fields';
 import type { AlertSourceCounts } from './tally_alert_sources';
 import { mergeAlertSourceCounts, buildSourceCountsResult } from './tally_alert_sources';
 import { applyScoreModifiersFromEntities } from '../../modifiers/apply_modifiers_from_entities';
@@ -56,6 +60,11 @@ interface ScoreBaseEntitiesParams {
   pageTimings: PageStepTimings;
 }
 
+interface CalculateBaseEntityScoresParams extends ScoreBaseEntitiesParams {
+  /** Empty when missing entities are not created. */
+  creationAlertFields: readonly string[];
+}
+
 interface ScoreAndPersistBaseEntitiesParams extends ScoreBaseEntitiesParams {
   writer: RiskEngineDataWriter;
   createMissingEntities: boolean;
@@ -85,10 +94,11 @@ export interface Phase1BaseScoringSummary extends StepResult {
   alertSources: AlertSourceCounts;
 }
 
-/** A scored page plus the run's entity ID source, which later steps must follow. */
 export interface BaseScoredEntityPage extends ScoredEntityPage {
   /** Where base scoring read this run's EUIDs from; the same for every page of a run. */
   entityIdSource: EntityIdSource;
+  /** Empty unless the run creates missing entities. */
+  creationDocs: BaseCreationDocs;
 }
 
 interface EuidPageBounds {
@@ -109,7 +119,8 @@ interface EuidPageResult {
  * every alert in the half-open EUID range `(previousUpper, currentUpper]` and joins the entity
  * store. A failed query, join included, fails the page, so a failed store read is never mistaken
  * for entities missing from the store. The Phase-0 lookup index is unused here: Phase 2
- * (resolution scoring) is its only reader.
+ * (resolution scoring) is its only reader. With `creationAlertFields`, each page also carries the
+ * alert values creating its missing entities needs.
  *
  * When every in-scope alert carries a stamped EUID for this type, pages come from the stamped field
  * and each scoring query reads only its page's alerts. Otherwise a Painless runtime mapping derives
@@ -129,7 +140,8 @@ export const calculateBaseEntityScores = async function* ({
   calculationRunId,
   abortSignal,
   pageTimings,
-}: ScoreBaseEntitiesParams): AsyncGenerator<BaseScoredEntityPage> {
+  creationAlertFields,
+}: CalculateBaseEntityScoresParams): AsyncGenerator<BaseScoredEntityPage> {
   let afterKey: Record<string, string> | undefined;
   let previousPageUpperBound: string | undefined;
 
@@ -168,7 +180,7 @@ export const calculateBaseEntityScores = async function* ({
     afterKey = pageResult.afterKey;
     // The client resolves the index name once and reuses it, so only the first page pays for it.
     const entityStoreIndex = await crudClient.latestIndexName();
-    const { scores, entities, profileSummary } = await scorePageFromAlerts({
+    const { scores, entities, creationDocs, profileSummary } = await scorePageFromAlerts({
       esClient,
       entityType,
       bounds: { lower: previousPageUpperBound, upper: pageResult.upperBound },
@@ -178,6 +190,7 @@ export const calculateBaseEntityScores = async function* ({
       entityStoreIndex,
       alertFilters,
       stamped,
+      creationAlertFields,
       profile: pageTimings.shouldProfile(),
       pageTimings,
     });
@@ -197,7 +210,7 @@ export const calculateBaseEntityScores = async function* ({
           watchlistConfigs,
         })
       );
-      yield { ...scoredPage, entityIdSource };
+      yield { ...scoredPage, entityIdSource, creationDocs };
     }
   } while (afterKey !== undefined);
 };
@@ -224,14 +237,23 @@ export const scoreBaseEntities = async ({
   const newScores: Record<string, number> = {};
   let alertSources: AlertSourceCounts = Object.create(null);
 
-  for await (const page of calculateBaseEntityScores({ ...params, pageTimings })) {
+  const creationAlertFields = createMissingEntitiesEnabled
+    ? getCreationAlertFields(params.entityType)
+    : [];
+
+  for await (const page of calculateBaseEntityScores({
+    ...params,
+    creationAlertFields,
+    pageTimings,
+  })) {
     pagesProcessed += 1;
     pageTimings.count('pagesProcessed', 1);
     scoresCalculated += page.scores.length;
     pageTimings.count('scoresCalculated', page.scores.length);
     alertSources = mergeAlertSourceCounts(alertSources, page.alertSources);
     // Scores without a canonical entity would create orphaned risk documents. Create eligible
-    // entities from a representative alert when enabled; otherwise drop their scores.
+    // entities from the alert values the scoring query returned when enabled; otherwise drop their
+    // scores.
     const inStoreScores = page.scores.filter((score) => page.entities.has(score.id_value));
     const missingScores = page.scores.filter((score) => !page.entities.has(score.id_value));
     scoresMissingFromStore += missingScores.length;
@@ -251,6 +273,7 @@ export const scoreBaseEntities = async ({
             alertFilters: params.alertFilters,
             logger: params.logger,
             missingScores,
+            creationDocs: page.creationDocs,
             entityIdSource: page.entityIdSource,
             abortSignal: params.abortSignal,
           })
@@ -412,6 +435,7 @@ const scorePageFromAlerts = async ({
   entityStoreIndex,
   alertFilters,
   stamped,
+  creationAlertFields,
   profile,
   pageTimings,
 }: {
@@ -424,21 +448,34 @@ const scorePageFromAlerts = async ({
   entityStoreIndex: string;
   alertFilters: QueryDslQueryContainer[];
   stamped: boolean;
+  creationAlertFields: readonly string[];
   profile: boolean;
   pageTimings: PageStepTimings;
 }): Promise<{
   scores: ParsedRiskScore[];
   entities: Map<string, RiskScoreModifierEntity>;
+  creationDocs: BaseCreationDocs;
   profileSummary?: EsqlPageProfileSummary;
 }> => {
-  const query = getBaseScoreWithStoreJoinESQL(
-    entityType,
-    bounds,
-    sampleSize,
-    pageSize,
-    alertsIndex,
-    entityStoreIndex
-  );
+  const withCreation = creationAlertFields.length > 0;
+  const query = withCreation
+    ? getBaseScoreWithStoreJoinAndCreationESQL(
+        entityType,
+        bounds,
+        sampleSize,
+        pageSize,
+        alertsIndex,
+        entityStoreIndex,
+        creationAlertFields
+      )
+    : getBaseScoreWithStoreJoinESQL(
+        entityType,
+        bounds,
+        sampleSize,
+        pageSize,
+        alertsIndex,
+        entityStoreIndex
+      );
   const startedAt = Date.now();
   const esqlResponse = await pageTimings.time(
     ['esql'],
@@ -468,6 +505,7 @@ const scorePageFromAlerts = async ({
     ...pageTimings.timeSync(['parse'], () => ({
       scores: rows.map(parseEsqlBaseScoreRow(alertsIndex, sampleSize)),
       entities: readBaseStoreJoin(rows),
+      creationDocs: withCreation ? readBaseCreationDocs(rows, creationAlertFields) : new Map(),
     })),
     profileSummary: profile ? summarizeEsqlPage(esqlResponse, wallMs) : undefined,
   };
