@@ -61,7 +61,7 @@ interface ScoreBaseEntitiesParams {
 }
 
 interface CalculateBaseEntityScoresParams extends ScoreBaseEntitiesParams {
-  /** Alert fields the scoring query returns for creating entities missing from the store. None when entities are not created. */
+  /** Empty when missing entities are not created. */
   creationAlertFields: readonly string[];
 }
 
@@ -94,7 +94,6 @@ export interface Phase1BaseScoringSummary extends StepResult {
   alertSources: AlertSourceCounts;
 }
 
-/** A scored page plus what later steps need to create its missing entities. */
 export interface BaseScoredEntityPage extends ScoredEntityPage {
   /** Where base scoring read this run's EUIDs from; the same for every page of a run. */
   entityIdSource: EntityIdSource;

@@ -222,7 +222,7 @@ function buildBaseScoreESQL(
   return query;
 }
 
-/** Extends the base score query with a join to the entity store. */
+/** Extends the base score query with a join of each page entity to its entity store document. */
 export const getBaseScoreWithStoreJoinESQL = (
   entityType: EntityType,
   bounds: { lower?: string; upper?: string },
@@ -235,7 +235,6 @@ export const getBaseScoreWithStoreJoinESQL = (
   return `${baseQuery.trimEnd()}${buildStoreJoinClause(entityStoreIndex)}\n  `;
 };
 
-/** Also returns the alert values creation reads for each entity. */
 export const getBaseScoreWithStoreJoinAndCreationESQL = (
   entityType: EntityType,
   bounds: { lower?: string; upper?: string },

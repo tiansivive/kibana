@@ -24,7 +24,6 @@ interface CreateMissingEntitiesParams {
   logger: ScopedLogger;
   /** Base scores whose entity has no entity store document. */
   missingScores: EntityRiskScoreRecord[];
-  /** Alert values the base scoring query returned for the entities missing from the store. */
   creationDocs: BaseCreationDocs;
   /** Where base scoring read EUIDs from; the alert search for multi-valued entities follows it. */
   entityIdSource: EntityIdSource;

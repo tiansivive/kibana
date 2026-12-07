@@ -12,7 +12,6 @@ import type { EntityType } from '../../../../common/entity_analytics/types';
 
 const SOURCE_FIELD_KEYS = new Set(['field', 'firstChunkOfField', 'source']);
 
-/** Returns the alert fields the entity store reads when it creates an entity of this type from one alert. */
 export function getCreationAlertFields(entityType: EntityType): string[] {
   if (!isEntityTypeCreatableFromSingleDocument(entityType)) {
     return [];

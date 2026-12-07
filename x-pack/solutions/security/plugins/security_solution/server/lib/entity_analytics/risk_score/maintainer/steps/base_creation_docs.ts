@@ -22,7 +22,6 @@ import { findColumnIndexes } from './base_store_join';
  */
 export type BaseCreationDocs = Map<string, AlertIdentityDoc | 'multi_valued'>;
 
-/** Reads the creation values of the entities the join found missing from the store. */
 export function readBaseCreationDocs(
   rows: unknown[][],
   creationAlertFields: readonly string[]
