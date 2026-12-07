@@ -22,19 +22,18 @@ and performance telemetry.
 
 ## Timing boundaries
 
-Base and resolution scoring retain their current sequential page execution. Each stage
-emits a timing record for every completed page and reports page 1 separately from subsequent
-pages in its aggregate summary. Steps cover discovery, member reads,
-ES|QL requests, row parsing, entity reads, modifiers, entity creation and both write paths.
-Base scoring reads the entity store inside its ES|QL request, by joining the lookup-mode store
-index to each page's scores. That cost belongs to the `esql` step, and base pages have no entity
-read step. Resolution scoring joins the store the same way for the targets of a page, which
-supplies their criticality and watchlists, so the cost of that join belongs to the `esql` step too.
-The resolution `entity` `fetch` step reads only the group members, in a separate request. A page
-without members records the step and sends no request.
-Request wall time includes client scheduling, serialization, transport and response decoding.
-`esTookMs` is the accumulated duration reported by Elasticsearch for responses that expose it.
-The difference includes all of that client-side and transport work.
+Base and resolution scoring retain their current sequential page execution. Each stage emits a
+timing record for every completed page and reports page 1 separately from subsequent pages in its
+aggregate summary. Steps cover discovery, member reads, alias reads, ES|QL requests, row parsing,
+entity reads, modifiers, entity creation and both write paths. Base scoring reads the entity store
+inside its ES|QL request, by joining the lookup-mode store index to each page's scores. That cost
+belongs to the `esql` step, and base pages have no entity read step. Resolution scoring joins the
+store the same way for the targets of a page, which supplies their criticality and watchlists, so
+the cost of that join belongs to the `esql` step too. The resolution `entity` `fetch` step reads
+only the group members, in a separate request. A page without members records the step and sends no
+request. Request wall time includes client scheduling, serialization, transport and response
+decoding. `esTookMs` is the accumulated duration reported by Elasticsearch for responses that expose
+it. The difference includes all of that client-side and transport work.
 
 Timing operations accept tag arrays. Page logs and stage summaries expose `steps` as an array
 of tagged totals, and telemetry carries the same tags alongside names such as
@@ -53,13 +52,13 @@ buckets per doubling of `(milliseconds + 1)`; percentile values use the bucket u
 capped by the observed maximum. Memory stays bounded as page counts grow. Discovery of an
 empty terminal page contributes its request time and zero scored pages.
 
-Counters expose partial ES|QL responses, member-filter fallback, resolution member-fetch
-failures, base scores whose entity is missing from the store, resolution targets missing from the
-store, and acknowledged and failed writes. `targetsMissingFromStore` counts the targets of a
-resolution page that the join did not find, and `esqlRows` minus that count is the number it found.
-A target missing from the store is still scored from its members. Completed writes remain
-observable when a subsequent operation fails. These observations preserve existing scoring and
-fallback behavior.
+Counters expose partial ES|QL responses, member-filter fallback, aliases read from the entity store,
+resolution member-fetch failures, base scores whose entity is missing from the store, resolution
+targets missing from the store, and acknowledged and failed writes. `targetsMissingFromStore` counts
+the targets of a resolution page that the join did not find, and `esqlRows` minus that count is the
+number it found. A target missing from the store is still scored from its members. Completed writes
+remain observable when a subsequent operation fails. These observations preserve existing scoring
+and fallback behavior.
 
 ## Base scoring failures
 
@@ -78,6 +77,35 @@ In a full run, the maintainer marks the run as error and continues with the late
 base scoring, which rethrows. Reset-to-zero then skips the resolution scores in that run, so the
 targets of the failed page and of every later page keep their previous scores. The base scores are
 reset as before.
+
+## Resolution groups from the entity store
+
+The `riskScoreResolveFromEntityStoreEnabled` experimental feature is off by default, needs a
+Kibana restart, and must have the same value on every node. With it on, a run counts the unstamped
+alerts of each entity type before Phase 0. A type whose alerts all have a stamped entity ID reads
+its resolution groups from the entity store, and the run builds and prunes no lookup rows for it.
+A type with unstamped alerts, or whose count failed, keeps the lookup index, and Phase 0 builds
+the lookup rows for those types only. When no type needs them, the run emits no Phase 0 event,
+span or summary.
+
+A page that reads from the entity store reads its aliases in the `alias` `fetch` step, which
+reports no `esTookMs`, and runs one scoring query. The `aliasesRead` counter totals the aliases
+read, and each type adds one empty read at the end. A type with no aliases reports the skip reason
+`no_alias_groups` in place of `lookup_empty`. The entity-type run summary log carries
+`groupSource` (`entity_store` or `lookup_index`) and `groupSourceReason` (`flag_disabled`,
+`all_alerts_stamped`, `unstamped_alerts` or `stamp_check_failed`).
+
+### Limitations
+
+- Single-entity recalculation still reads the lookup index, which a run no longer refreshes or
+  prunes for entity types that read from the entity store. A recalculation can therefore write a
+  stale group score over the last full run's score, or find no rows, report `lookup_empty` and
+  write nothing.
+- A scoring row for a group outside the page, from an alias that left its group after it was read,
+  is dropped, but it can still take a `LIMIT` slot from a real group.
+- An alias that moves to an earlier group while a run reads the aliases is missed for that run.
+- A failed Phase 0 copy for the types that fall back still aborts the run for every type.
+- A group larger than one read is held in memory in full.
 
 ## Process health
 

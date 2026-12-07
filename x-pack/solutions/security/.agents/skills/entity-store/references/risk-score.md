@@ -17,6 +17,8 @@ const createMissingEntitiesEnabled =
   idBasedRiskScoringEnabled && experimentalFeatures.riskScoreCreateMissingEntitiesEnabled;
 ```
 
+`riskScoreResolveFromEntityStoreEnabled` (experimental, default `false`, restart required) lets resolution scoring read group membership from the entity store instead of the Phase 0 lookup index for entity types whose alerts are all stamped.
+
 ## Score Sources
 
 - **Entity Store** (`entity.risk.*`, `entity.relationships.resolution.risk.*`) — for score badges, score values, risk levels. Primary source.

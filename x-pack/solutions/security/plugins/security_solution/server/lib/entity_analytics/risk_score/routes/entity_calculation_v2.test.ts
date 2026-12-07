@@ -291,7 +291,10 @@ describe('entity risk score V2 calculation route', () => {
 
     expect(runResolutionScoringStep).toHaveBeenCalledWith(
       expect.objectContaining({
-        targetEntityIds: [entityDocMock.entity.relationships.resolution.resolved_to],
+        groupSource: expect.objectContaining({
+          source: 'lookup_index',
+          targetEntityIds: [entityDocMock.entity.relationships.resolution.resolved_to],
+        }),
       })
     );
   });
@@ -305,7 +308,9 @@ describe('entity risk score V2 calculation route', () => {
     await server.inject(buildRequest(), requestContextMock.convertContext(context));
 
     expect(runResolutionScoringStep).toHaveBeenCalledWith(
-      expect.objectContaining({ targetEntityIds: [entityId] })
+      expect.objectContaining({
+        groupSource: expect.objectContaining({ targetEntityIds: [entityId] }),
+      })
     );
   });
 

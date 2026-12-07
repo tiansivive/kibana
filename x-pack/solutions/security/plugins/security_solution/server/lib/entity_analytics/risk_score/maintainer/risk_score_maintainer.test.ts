@@ -7,10 +7,12 @@
 
 import { elasticsearchServiceMock, loggingSystemMock } from '@kbn/core/server/mocks';
 import type { AnalyticsServiceSetup } from '@kbn/core/server';
+import type { ExperimentalFeatures } from '../../../../../common/experimental_features';
+import { EntityType } from '../../../../../common/entity_analytics/types';
 import { createRiskScoreMaintainer, type RiskScoreMaintainerDeps } from './risk_score_maintainer';
 import { RiskScoreDataClient } from '../risk_score_data_client';
 import { getConfiguration } from '../configuration/saved_object_configuration';
-import { scoreBaseEntities } from './steps/score_base_entities';
+import { allAlertsStamped, scoreBaseEntities } from './steps/score_base_entities';
 import { runResolutionScoringStep } from './steps/run_resolution_scoring_step';
 import { resetToZero } from './steps/reset_to_zero';
 import { buildLookupIndex } from './steps/build_lookup_index';
@@ -42,6 +44,7 @@ describe('createRiskScoreMaintainer run', () => {
   const logger = loggingSystemMock.createLogger();
   const callOrder: string[] = [];
   const reportEvent = jest.fn();
+  const frameworkReport = jest.fn();
   let crudClient: { latestIndexName: jest.Mock };
   let abortController: AbortController;
 
@@ -60,7 +63,7 @@ describe('createRiskScoreMaintainer run', () => {
     alertSources: {},
   };
 
-  const runMaintainer = async () => {
+  const runMaintainer = async (experimentalFeatures: Partial<ExperimentalFeatures> = {}) => {
     const getStartServices = jest.fn().mockResolvedValue([
       {
         elasticsearch: { client: { asInternalUser: esClient } },
@@ -73,7 +76,7 @@ describe('createRiskScoreMaintainer run', () => {
     const deps = {
       getStartServices,
       entityAnalyticsConfig: {},
-      experimentalFeatures: {},
+      experimentalFeatures,
       kibanaVersion: '9.6.0',
       logger,
       auditLogger: undefined,
@@ -86,7 +89,7 @@ describe('createRiskScoreMaintainer run', () => {
       status: { metadata: { namespace: 'default' }, state: {} },
       crudClient,
       signal: abortController.signal,
-      telemetry: { report: jest.fn() },
+      telemetry: { report: frameworkReport },
       setCustomTaskRunEventFields: jest.fn(),
     } as unknown as Parameters<typeof maintainer.run>[0]);
   };
@@ -211,5 +214,81 @@ describe('createRiskScoreMaintainer run', () => {
 
     expect(esClient.indices.refresh).not.toHaveBeenCalledWith({ index: entityStoreIndex });
     expect(resetToZero).not.toHaveBeenCalled();
+  });
+
+  describe('where resolution scoring reads its groups from', () => {
+    const entityStoreGroups = { riskScoreResolveFromEntityStoreEnabled: true };
+
+    const expectRunSummary = (entityType: string, groupSource: string, reason: string) =>
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringMatching(new RegExp(`\\[${entityType}\\].*Risk score entity run summary`)),
+        { risk_score: expect.objectContaining({ groupSource, groupSourceReason: reason }) }
+      );
+
+    const reportedPhase0 = () =>
+      reportEvent.mock.calls.some(([, event]) => event?.stage === 'phase0_lookup_build') ||
+      frameworkReport.mock.calls.some(([runSummary]) =>
+        runSummary.stages?.some(({ name }: { name: string }) => name === 'phase0_lookup_build')
+      );
+
+    it('keeps the lookup index, built and pruned every run, while the flag is off', async () => {
+      await runMaintainer();
+
+      expect(allAlertsStamped).not.toHaveBeenCalled();
+      expect(buildLookupIndex).toHaveBeenCalledWith(
+        expect.objectContaining({ entityTypes: ['host'] })
+      );
+      expect(runResolutionScoringStep).toHaveBeenCalledWith(
+        expect.objectContaining({
+          groupSource: expect.objectContaining({ source: 'lookup_index' }),
+        })
+      );
+      expect(pruneLookupIndex).toHaveBeenCalledTimes(1);
+      expect(reportedPhase0()).toBe(true);
+      expectRunSummary('host', 'lookup_index', 'flag_disabled');
+    });
+
+    it('skips Phase 0 and the prune when every alert is stamped', async () => {
+      jest.mocked(allAlertsStamped).mockResolvedValue(true);
+
+      await runMaintainer(entityStoreGroups);
+
+      expect(buildLookupIndex).not.toHaveBeenCalled();
+      expect(pruneLookupIndex).not.toHaveBeenCalled();
+      expect(reportedPhase0()).toBe(false);
+      expect(scoreBaseEntities).toHaveBeenCalledWith(
+        expect.objectContaining({ alertsStamped: true })
+      );
+      expect(runResolutionScoringStep).toHaveBeenCalledWith(
+        expect.objectContaining({
+          groupSource: expect.objectContaining({ source: 'entity_store' }),
+        })
+      );
+      expectRunSummary('host', 'entity_store', 'all_alerts_stamped');
+    });
+
+    it('builds and prunes the lookup index only for the entity types that need it', async () => {
+      jest.mocked(getConfiguration).mockResolvedValue({
+        dataViewId: 'security-solution-default',
+      } as Awaited<ReturnType<typeof getConfiguration>>);
+      jest.mocked(allAlertsStamped).mockImplementation(async ({ entityType }) => {
+        if (entityType === EntityType.service) throw new Error('count failed');
+        return entityType === EntityType.host;
+      });
+
+      await runMaintainer(entityStoreGroups);
+
+      expect(buildLookupIndex).toHaveBeenCalledTimes(1);
+      expect(buildLookupIndex).toHaveBeenCalledWith(
+        expect.objectContaining({ entityTypes: ['user', 'service'] })
+      );
+      expect(pruneLookupIndex).toHaveBeenCalledTimes(2);
+      expectRunSummary('host', 'entity_store', 'all_alerts_stamped');
+      expectRunSummary('user', 'lookup_index', 'unstamped_alerts');
+      expectRunSummary('service', 'lookup_index', 'stamp_check_failed');
+      expect(scoreBaseEntities).toHaveBeenCalledWith(
+        expect.objectContaining({ entityType: EntityType.service, alertsStamped: undefined })
+      );
+    });
   });
 });

@@ -406,6 +406,12 @@ export const allowedExperimentalValues = Object.freeze({
   riskScoreCreateMissingEntitiesEnabled: true,
 
   /**
+   * Lets risk score resolution read its groups from the entity store instead of the Phase 0 lookup
+   * index, for entity types whose alerts all have a stamped entity ID; needs a Kibana restart.
+   */
+  riskScoreResolveFromEntityStoreEnabled: false,
+
+  /**
    * Enables the SIEM Rule Migrations Agent Builder tools.
    */
   siemRuleMigrationsAgentBuilderEnabled: true,

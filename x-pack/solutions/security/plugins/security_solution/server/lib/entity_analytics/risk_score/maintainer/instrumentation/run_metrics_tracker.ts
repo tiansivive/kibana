@@ -7,6 +7,7 @@
 
 import type { PageStepTimingsSummary } from './page_timing_types';
 import type { StepResult } from '../steps/pipeline_types';
+import type { GroupSourceName, GroupSourceReason } from '../group_source';
 
 export interface RunMetrics {
   scoresWrittenRiskIndexBase: number;
@@ -208,6 +209,8 @@ interface RunSummaryContext extends SummaryContext {
   status: string;
   errorKind?: string;
   durationMs: number;
+  groupSource: GroupSourceName;
+  groupSourceReason: GroupSourceReason;
   /** Per-stage wall time for this entity type. Stages that didn't run are left out. */
   stageDurationsMs?: Partial<
     Record<'base' | 'resolution' | 'resetToZero' | 'scoreDistributions' | 'prune', number>

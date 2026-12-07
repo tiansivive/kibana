@@ -15,6 +15,7 @@ import { MAX_RESOLUTION_TARGETS_PER_PAGE } from '../../constants';
 import {
   buildZeroResolutionScores,
   calculateResolutionEntityScores,
+  calculateResolutionEntityScoresFromEntityStore,
   fetchResolutionGroupMemberIds,
 } from './score_resolution_entities';
 import {
@@ -125,6 +126,7 @@ describe('score_resolution_entities', () => {
     esClient = elasticsearchServiceMock.createScopedClusterClient().asCurrentUser;
     crudClient = {
       listEntities: jest.fn().mockResolvedValue({ entities: [] }),
+      listEntityRiskInputs: jest.fn(),
       latestIndexName: jest.fn().mockResolvedValue('.entities.v2.latest.default-00001'),
     } as unknown as EntityUpdateClient;
     logger = buildLogger();
@@ -511,6 +513,158 @@ describe('score_resolution_entities', () => {
     // not undefined — verifying the strict undefined check is in place.
     const secondCall = (esClient.search as jest.Mock).mock.calls[1][0];
     expect(secondCall.search_after).toEqual(['user:b']);
+  });
+
+  describe('from the entity store', () => {
+    /** Answers the alias reads in order: each read's aliases, then an empty read that ends the aliases. */
+    const mockAliasReads = (
+      reads: Array<Array<{ id: string; target: string; criticality?: string }>>
+    ) => {
+      [...reads, []].forEach((aliases) =>
+        jest.mocked(crudClient.listEntityRiskInputs).mockResolvedValueOnce({
+          entities: aliases.map(({ id, target, criticality }) => ({
+            entity: { id, relationships: { resolution: { resolved_to: target } } },
+            ...(criticality ? { asset: { criticality } } : {}),
+          })),
+          nextSearchAfter: aliases.length
+            ? [aliases[aliases.length - 1].target, aliases[aliases.length - 1].id]
+            : undefined,
+        } as Awaited<ReturnType<EntityUpdateClient['listEntityRiskInputs']>>)
+      );
+    };
+
+    const runFromEntityStore = (
+      pageSize = 10_000,
+      pageTimings: PageStepTimings = createPageStepTimings()
+    ) =>
+      collectPages(
+        calculateResolutionEntityScoresFromEntityStore({
+          pageTimings,
+          esClient,
+          crudClient,
+          logger,
+          entityType: EntityType.user,
+          alertsIndex: '.alerts-security.alerts-default',
+          pageSize,
+          sampleSize: 1000,
+          now: '2026-01-01T00:00:00.000Z',
+          calculationRunId: 'run-1',
+          watchlistConfigs: new Map(),
+          alertFilters: [],
+        })
+      );
+
+    it("scores each page of groups by its range, with only the alerts stamped with the page's members", async () => {
+      mockAliasReads([
+        [
+          { id: 'user:a1', target: 'user:t1' },
+          { id: 'user:a2', target: 'user:t2' },
+        ],
+      ]);
+
+      await runFromEntityStore();
+
+      const [[firstRequest], [secondRequest]] = jest.mocked(esClient.esql.query).mock.calls;
+      expect(firstRequest.filter).toEqual({
+        bool: { filter: [{ terms: { 'kibana.alert.entity.id': ['user:t1', 'user:a1'] } }] },
+      });
+      expect(secondRequest.query).toContain(
+        '| WHERE resolution_target_id > "user:t1" AND resolution_target_id <= "user:t2"'
+      );
+    });
+
+    it('scores a group split across two alias reads once, with the modifiers of all its aliases', async () => {
+      mockAliasReads([
+        [
+          { id: 'user:a1', target: 'user:t1' },
+          { id: 'user:a2', target: 'user:t2' },
+          { id: 'user:a3', target: 'user:t2' },
+        ],
+        [
+          { id: 'user:a4', target: 'user:t2', criticality: 'high_impact' },
+          { id: 'user:a5', target: 'user:t3' },
+        ],
+      ]);
+      jest
+        .mocked(esClient.esql.query)
+        .mockResolvedValueOnce({ columns: [], values: [] })
+        .mockResolvedValueOnce({
+          columns: [],
+          values: [targetRow('user:t2', { aliasId: 'user:a2' })] as FieldValue[][],
+        });
+
+      const pages = await runFromEntityStore(3);
+
+      const queriesOfGroup = jest
+        .mocked(esClient.esql.query)
+        .mock.calls.filter(([{ filter }]) => JSON.stringify(filter).includes('"user:a3"'));
+      expect(queriesOfGroup).toHaveLength(1);
+      expect(queriesOfGroup[0][0].filter).toEqual({
+        bool: {
+          filter: [
+            { terms: { 'kibana.alert.entity.id': ['user:t2', 'user:a2', 'user:a3', 'user:a4'] } },
+          ],
+        },
+      });
+      expect(pages.flat()).toEqual([
+        expect.objectContaining({
+          id_value: 'user:t2',
+          modifiers: [
+            expect.objectContaining({
+              type: 'asset_criticality',
+              metadata: { criticality_level: 'high_impact', contributor_euid: 'user:a4' },
+            }),
+          ],
+        }),
+      ]);
+    });
+
+    it("applies the target's modifiers from the scoring query's join", async () => {
+      mockAliasReads([[{ id: 'user:a1', target: 'user:t1', criticality: 'low_impact' }]]);
+      jest.mocked(esClient.esql.query).mockResolvedValueOnce({
+        columns: [],
+        values: [
+          targetRow('user:t1', { aliasId: 'user:a1', criticality: 'extreme_impact' }),
+        ] as FieldValue[][],
+      });
+
+      const [[score]] = await runFromEntityStore();
+
+      expect(score.modifiers).toEqual([
+        expect.objectContaining({
+          type: 'asset_criticality',
+          metadata: { criticality_level: 'extreme_impact', contributor_euid: 'user:t1' },
+        }),
+      ]);
+    });
+
+    it('scores no group outside the page, such as an alias that left its group after it was read', async () => {
+      mockAliasReads([[{ id: 'user:a1', target: 'user:t1' }]]);
+      jest.mocked(esClient.esql.query).mockResolvedValueOnce({
+        columns: [],
+        values: [
+          targetRow('user:t1', { aliasId: 'user:a1' }),
+          targetRow('user:left-alias', { aliasId: 'user:other' }),
+        ] as FieldValue[][],
+      });
+
+      const pages = await runFromEntityStore();
+
+      expect(pages.flat().map(({ id_value: id }) => id)).toEqual(['user:t1']);
+    });
+
+    it('fails the page when the alias read fails', async () => {
+      const failure = new Error('entity store down');
+      jest.mocked(crudClient.listEntityRiskInputs).mockRejectedValueOnce(failure);
+      const pageTimings = createPageStepTimings();
+
+      await expect(runFromEntityStore(10_000, pageTimings)).rejects.toBe(failure);
+
+      expect(esClient.esql.query).not.toHaveBeenCalled();
+      expect(pageTimings.summary().firstPage?.steps).toEqual([
+        expect.objectContaining({ tags: ['alias', 'fetch'], calls: 1, failures: 1 }),
+      ]);
+    });
   });
 
   describe('buildZeroResolutionScores', () => {

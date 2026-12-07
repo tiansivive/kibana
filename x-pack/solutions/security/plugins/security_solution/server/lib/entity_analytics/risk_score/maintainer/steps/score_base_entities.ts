@@ -52,6 +52,8 @@ interface ScoreBaseEntitiesParams {
   watchlistConfigs: Map<string, WatchlistObject>;
   calculationRunId: string;
   abortSignal?: AbortSignal;
+  /** Skips the stamped check when the caller already has its result. */
+  alertsStamped?: boolean;
   /** Stage-owned collector shared across scoring and persistence, including failed pages. */
   pageTimings: PageStepTimings;
 }
@@ -128,12 +130,14 @@ export const calculateBaseEntityScores = async function* ({
   watchlistConfigs,
   calculationRunId,
   abortSignal,
+  alertsStamped,
   pageTimings,
 }: ScoreBaseEntitiesParams): AsyncGenerator<BaseScoredEntityPage> {
   let afterKey: Record<string, string> | undefined;
   let previousPageUpperBound: string | undefined;
 
-  const stamped = await allAlertsStamped({ esClient, entityType, alertFilters, alertsIndex });
+  const stamped =
+    alertsStamped ?? (await allAlertsStamped({ esClient, entityType, alertFilters, alertsIndex }));
   pageTimings.setStamped(stamped);
   const entityIdSource: EntityIdSource = stamped ? 'stamped' : 'derived';
   logger.debug(
@@ -337,7 +341,7 @@ export const scoreBaseEntities = async ({
  * EUID for it, so pages can come from the stamped field. Checked once per run: alerts written
  * after the check are scored by the next run.
  */
-const allAlertsStamped = async ({
+export const allAlertsStamped = async ({
   esClient,
   entityType,
   alertFilters,
