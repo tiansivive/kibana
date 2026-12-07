@@ -19,7 +19,14 @@ import {
 import { createPageStepTimings } from '../instrumentation/page_step_timings';
 import type { ScopedLogger } from '../utils/with_log_context';
 import type { RiskEngineDataWriter } from '../../risk_engine_data_writer';
-import { inStoreRow, notInStoreRow } from './base_score_rows.mock';
+import {
+  CREATION_FIRST_SEEN,
+  CREATION_LAST_SEEN,
+  inStoreRow,
+  notInStoreRow,
+  notInStoreRowWithCreation,
+} from './base_score_rows.mock';
+import { getCreationAlertFields } from '../../creation_alert_fields';
 
 const buildLogger = (): ScopedLogger =>
   ({
@@ -47,6 +54,8 @@ const baseParams = {
   watchlistConfigs: new Map(),
   calculationRunId: 'run-1',
 };
+
+const scoringParams = { ...baseParams, creationAlertFields: [] };
 
 const STORE_INDEX = '.entities.v2.latest.default-00001';
 
@@ -106,7 +115,7 @@ describe('score_base_entities', () => {
         esClient,
         crudClient,
         logger,
-        ...baseParams,
+        ...scoringParams,
       })
     );
 
@@ -141,7 +150,7 @@ describe('score_base_entities', () => {
         esClient,
         crudClient,
         logger,
-        ...baseParams,
+        ...scoringParams,
       })
     );
 
@@ -172,7 +181,7 @@ describe('score_base_entities', () => {
         esClient,
         crudClient,
         logger,
-        ...baseParams,
+        ...scoringParams,
         abortSignal: controller.signal,
       })
     );
@@ -188,7 +197,7 @@ describe('score_base_entities', () => {
           esClient,
           crudClient,
           logger,
-          ...baseParams,
+          ...scoringParams,
           ...overrides,
         })
       );
@@ -286,7 +295,7 @@ describe('score_base_entities', () => {
         esClient,
         crudClient,
         logger,
-        ...baseParams,
+        ...scoringParams,
       })
     );
 
@@ -306,7 +315,7 @@ describe('score_base_entities', () => {
           esClient,
           crudClient,
           logger,
-          ...baseParams,
+          ...scoringParams,
         })
       );
 
@@ -394,7 +403,7 @@ describe('score_base_entities', () => {
           esClient,
           crudClient,
           logger,
-          ...baseParams,
+          ...scoringParams,
           entityType: EntityType.host,
         })
       );
@@ -414,7 +423,7 @@ describe('score_base_entities', () => {
           esClient,
           crudClient,
           logger,
-          ...baseParams,
+          ...scoringParams,
           entityType: EntityType.host,
         })
       );
@@ -434,7 +443,7 @@ describe('score_base_entities', () => {
           esClient,
           crudClient,
           logger,
-          ...baseParams,
+          ...scoringParams,
         })
       );
 
@@ -453,7 +462,7 @@ describe('score_base_entities', () => {
           esClient,
           crudClient,
           logger,
-          ...baseParams,
+          ...scoringParams,
         })
       );
 
@@ -700,6 +709,12 @@ describe('score_base_entities', () => {
   });
 
   describe('scoreBaseEntities create-if-missing path', () => {
+    const userCreationFields = getCreationAlertFields(EntityType.user);
+    const missingUserRow = (euid: string, values: Record<string, unknown> = {}) =>
+      notInStoreRowWithCreation(euid, userCreationFields, {
+        values: { 'user.name': 'new', 'host.id': 'h1', ...values },
+      });
+
     const buildWriter = (): RiskEngineDataWriter =>
       ({
         bulk: jest
@@ -710,6 +725,17 @@ describe('score_base_entities', () => {
           }),
       }) as unknown as RiskEngineDataWriter;
 
+    const scoreMissingUser = (writer: RiskEngineDataWriter, createMissingEntities = true) =>
+      scoreBaseEntities({
+        pageTimings: createPageStepTimings(),
+        esClient,
+        crudClient,
+        logger,
+        writer,
+        createMissingEntities,
+        ...baseParams,
+      });
+
     beforeEach(() => {
       crudClient = {
         listEntities: jest.fn(),
@@ -719,47 +745,21 @@ describe('score_base_entities', () => {
       } as unknown as EntityUpdateClient;
     });
 
-    it('fails the page instead of creating entities when the join fails', async () => {
+    it('fails the page instead of creating entities when the query fails', async () => {
       mockCompositeAggPage(esClient, ['user:a@okta']);
       const failure = new Error('join failed');
       jest.mocked(esClient.esql.query).mockRejectedValueOnce(failure);
       const writer = buildWriter();
 
-      await expect(
-        scoreBaseEntities({
-          pageTimings: createPageStepTimings(),
-          esClient,
-          crudClient,
-          logger,
-          writer,
-          createMissingEntities: true,
-          ...baseParams,
-        })
-      ).rejects.toBe(failure);
+      await expect(scoreMissingUser(writer)).rejects.toBe(failure);
 
       expect(crudClient.createEntitiesFromSource).not.toHaveBeenCalled();
       expect(writer.bulk).not.toHaveBeenCalled();
     });
 
-    it('creates a missing entity and writes its score to the risk index but not the entity store', async () => {
+    it('creates a missing entity from the scoring query values without a second alert search', async () => {
       mockCompositeAggPage(esClient, ['user:new@okta']);
-      (esClient.esql.query as jest.Mock).mockResolvedValueOnce({
-        values: [notInStoreRow('user:new@okta')],
-      });
-      // fetchAlertIdentityDocs's terms+top_hits lookup for the missing EUID.
-      (esClient.search as jest.Mock).mockResolvedValueOnce({
-        aggregations: {
-          by_entity_id: {
-            buckets: [
-              {
-                key: 'user:new@okta',
-                latest: { hits: { hits: [{ _source: { user: { name: 'new' } } }] } },
-                first_seen: { value_as_string: '2026-01-01T00:00:00.000Z' },
-              },
-            ],
-          },
-        },
-      });
+      mockEsqlPage(esClient, [missingUserRow('user:new@okta')]);
       (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
         created: ['user:new@okta'],
         alreadyExists: [],
@@ -769,16 +769,17 @@ describe('score_base_entities', () => {
 
       const writer = buildWriter();
 
-      const summary = await scoreBaseEntities({
-        pageTimings: createPageStepTimings(),
-        esClient,
-        crudClient,
-        logger,
-        writer,
-        createMissingEntities: true,
-        ...baseParams,
-      });
+      const summary = await scoreMissingUser(writer);
 
+      expect(esClient.search).toHaveBeenCalledTimes(1); // the composite aggregation page only
+      expect(crudClient.createEntitiesFromSource).toHaveBeenCalledWith([
+        expect.objectContaining({
+          type: EntityType.user,
+          expectedEntityId: 'user:new@okta',
+          source: { '@timestamp': CREATION_LAST_SEEN, 'user.name': 'new', 'host.id': 'h1' },
+          firstSeen: CREATION_FIRST_SEEN,
+        }),
+      ]);
       expect(writer.bulk).toHaveBeenCalledTimes(1);
       const writtenScores = (writer.bulk as jest.Mock).mock.calls[0][0][EntityType.user];
       expect(writtenScores).toHaveLength(1);
@@ -797,20 +798,7 @@ describe('score_base_entities', () => {
 
     it('creates only the entities the join did not find on a page that also holds one it found', async () => {
       mockCompositeAggPage(esClient, ['user:in-store@okta', 'user:new@okta']);
-      mockEsqlPage(esClient, [inStoreRow('user:in-store@okta'), notInStoreRow('user:new@okta')]);
-      (esClient.search as jest.Mock).mockResolvedValueOnce({
-        aggregations: {
-          by_entity_id: {
-            buckets: [
-              {
-                key: 'user:new@okta',
-                latest: { hits: { hits: [{ _source: { user: { name: 'new' } } }] } },
-                first_seen: { value_as_string: '2026-01-01T00:00:00.000Z' },
-              },
-            ],
-          },
-        },
-      });
+      mockEsqlPage(esClient, [inStoreRow('user:in-store@okta'), missingUserRow('user:new@okta')]);
       jest.mocked(crudClient.createEntitiesFromSource).mockResolvedValue({
         created: ['user:new@okta'],
         alreadyExists: [],
@@ -819,15 +807,7 @@ describe('score_base_entities', () => {
       });
       const writer = buildWriter();
 
-      const summary = await scoreBaseEntities({
-        pageTimings: createPageStepTimings(),
-        esClient,
-        crudClient,
-        logger,
-        writer,
-        createMissingEntities: true,
-        ...baseParams,
-      });
+      const summary = await scoreMissingUser(writer);
 
       expect(crudClient.createEntitiesFromSource).toHaveBeenCalledTimes(1);
       const requests = jest.mocked(crudClient.createEntitiesFromSource).mock.calls[0][0];
@@ -857,15 +837,7 @@ describe('score_base_entities', () => {
       mockEsqlPage(esClient, [inStoreRow('user:a@okta', { criticality: 'high_impact' })]);
       const writer = buildWriter();
 
-      const summary = await scoreBaseEntities({
-        pageTimings: createPageStepTimings(),
-        esClient,
-        crudClient,
-        logger,
-        writer,
-        createMissingEntities: true,
-        ...baseParams,
-      });
+      const summary = await scoreMissingUser(writer);
 
       expect(crudClient.createEntitiesFromSource).not.toHaveBeenCalled();
       expect(esClient.search).toHaveBeenCalledTimes(1);
@@ -885,7 +857,18 @@ describe('score_base_entities', () => {
       });
     });
 
-    describe('representative alert lookup', () => {
+    it('asks the scoring query for the values creation reads when missing entities are created', async () => {
+      mockCompositeAggPage(esClient, ['user:a@okta']);
+      mockEsqlPage(esClient, [inStoreRow('user:a@okta')]);
+
+      await scoreMissingUser(buildWriter());
+
+      expect(jest.mocked(esClient.esql.query).mock.calls[0][0]?.query).toContain(
+        'creation_first_seen'
+      );
+    });
+
+    describe('an entity whose latest alert holds several values in a field', () => {
       const MISSING_EUID = 'user:new@okta';
 
       const scoreOneMissingEntity = async (unstampedAlertCount: number) => {
@@ -909,9 +892,9 @@ describe('score_base_entities', () => {
             },
           });
         esClient.search = search;
-        esClient.esql.query = jest
-          .fn()
-          .mockResolvedValue({ values: [notInStoreRow(MISSING_EUID)] });
+        esClient.esql.query = jest.fn().mockResolvedValue({
+          values: [missingUserRow(MISSING_EUID, { 'host.id': ['h1', 'h0'] })],
+        });
         crudClient.createEntitiesFromSource = jest.fn().mockResolvedValue({
           created: [MISSING_EUID],
           alreadyExists: [],
@@ -919,20 +902,12 @@ describe('score_base_entities', () => {
           failed: [],
         });
 
-        const summary = await scoreBaseEntities({
-          pageTimings: createPageStepTimings(),
-          esClient,
-          crudClient,
-          logger,
-          writer: buildWriter(),
-          createMissingEntities: true,
-          ...baseParams,
-        });
+        const summary = await scoreMissingUser(buildWriter());
 
         return { search, summary };
       };
 
-      it('looks the alert up by the stored entity ID when base scoring paged by it', async () => {
+      it('is created from its alert, found by the stored entity ID when base scoring paged by it', async () => {
         const { search, summary } = await scoreOneMissingEntity(0);
 
         expect(search).toHaveBeenCalledTimes(2);
@@ -949,21 +924,24 @@ describe('score_base_entities', () => {
                 filter: [{ terms: { 'kibana.alert.entity.id': [MISSING_EUID] } }],
               }),
             }),
-            aggs: {
-              by_entity_id: expect.objectContaining({
-                terms: { field: 'kibana.alert.entity.id', size: 1, include: [MISSING_EUID] },
-              }),
-            },
           }),
           expect.anything()
         );
+        expect(crudClient.createEntitiesFromSource).toHaveBeenCalledWith([
+          expect.objectContaining({ source: { user: { name: 'new' } } }),
+        ]);
         expect(summary.entitiesCreated).toBe(1);
       });
 
-      it('looks the alert up by the derived entity ID when base scoring derived it', async () => {
-        const { search, summary } = await scoreOneMissingEntity(1);
+      it('does not re-check for unstamped alerts when searching for it', async () => {
+        await scoreOneMissingEntity(0);
 
-        expect(search).toHaveBeenCalledTimes(2);
+        expect(esClient.count).toHaveBeenCalledTimes(1);
+      });
+
+      it('is found by the derived entity ID when base scoring derived it', async () => {
+        const { search } = await scoreOneMissingEntity(1);
+
         expect(search).toHaveBeenNthCalledWith(
           2,
           expect.objectContaining({
@@ -973,43 +951,15 @@ describe('score_base_entities', () => {
                 filter: [{ terms: { entity_id: [MISSING_EUID] } }],
               }),
             }),
-            aggs: {
-              by_entity_id: expect.objectContaining({
-                terms: { field: 'entity_id', size: 1 },
-              }),
-            },
           }),
           expect.anything()
         );
-        expect(summary.entitiesCreated).toBe(1);
-      });
-
-      it('does not re-check for unstamped alerts when creating entities', async () => {
-        const { search } = await scoreOneMissingEntity(0);
-
-        expect(search).toHaveBeenCalledTimes(2);
-        expect(esClient.count).toHaveBeenCalledTimes(1);
       });
     });
 
     it('routes a 409 race to the entity store update path in addition to the risk index', async () => {
       mockCompositeAggPage(esClient, ['user:raced@okta']);
-      (esClient.esql.query as jest.Mock).mockResolvedValueOnce({
-        values: [notInStoreRow('user:raced@okta')],
-      });
-      (esClient.search as jest.Mock).mockResolvedValueOnce({
-        aggregations: {
-          by_entity_id: {
-            buckets: [
-              {
-                key: 'user:raced@okta',
-                latest: { hits: { hits: [{ _source: { user: { name: 'raced' } } }] } },
-                first_seen: { value_as_string: '2026-01-01T00:00:00.000Z' },
-              },
-            ],
-          },
-        },
-      });
+      mockEsqlPage(esClient, [missingUserRow('user:raced@okta')]);
       (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
         created: [],
         alreadyExists: ['user:raced@okta'],
@@ -1019,15 +969,7 @@ describe('score_base_entities', () => {
 
       const writer = buildWriter();
 
-      const summary = await scoreBaseEntities({
-        pageTimings: createPageStepTimings(),
-        esClient,
-        crudClient,
-        logger,
-        writer,
-        createMissingEntities: true,
-        ...baseParams,
-      });
+      const summary = await scoreMissingUser(writer);
 
       const writtenScores = (writer.bulk as jest.Mock).mock.calls[0][0][EntityType.user];
       expect(writtenScores).toHaveLength(1);
@@ -1042,22 +984,7 @@ describe('score_base_entities', () => {
 
     it('drops policy-rejected candidates and counts them, without writing anything for them', async () => {
       mockCompositeAggPage(esClient, ['user:rejected@okta']);
-      (esClient.esql.query as jest.Mock).mockResolvedValueOnce({
-        values: [notInStoreRow('user:rejected@okta')],
-      });
-      (esClient.search as jest.Mock).mockResolvedValueOnce({
-        aggregations: {
-          by_entity_id: {
-            buckets: [
-              {
-                key: 'user:rejected@okta',
-                latest: { hits: { hits: [{ _source: { user: { name: 'rejected' } } }] } },
-                first_seen: { value_as_string: '2026-01-01T00:00:00.000Z' },
-              },
-            ],
-          },
-        },
-      });
+      mockEsqlPage(esClient, [missingUserRow('user:rejected@okta')]);
       (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
         created: [],
         alreadyExists: [],
@@ -1067,15 +994,7 @@ describe('score_base_entities', () => {
 
       const writer = buildWriter();
 
-      const summary = await scoreBaseEntities({
-        pageTimings: createPageStepTimings(),
-        esClient,
-        crudClient,
-        logger,
-        writer,
-        createMissingEntities: true,
-        ...baseParams,
-      });
+      const summary = await scoreMissingUser(writer);
 
       const writtenScores = (writer.bulk as jest.Mock).mock.calls[0][0][EntityType.user];
       expect(writtenScores).toHaveLength(0);
@@ -1088,22 +1007,7 @@ describe('score_base_entities', () => {
 
     it('counts a write failure (e.g. euid_mismatch) as failed, not skipped', async () => {
       mockCompositeAggPage(esClient, ['user:mismatched@okta']);
-      (esClient.esql.query as jest.Mock).mockResolvedValueOnce({
-        values: [notInStoreRow('user:mismatched@okta')],
-      });
-      (esClient.search as jest.Mock).mockResolvedValueOnce({
-        aggregations: {
-          by_entity_id: {
-            buckets: [
-              {
-                key: 'user:mismatched@okta',
-                latest: { hits: { hits: [{ _source: { user: { name: 'mismatched' } } }] } },
-                first_seen: { value_as_string: '2026-01-01T00:00:00.000Z' },
-              },
-            ],
-          },
-        },
-      });
+      mockEsqlPage(esClient, [missingUserRow('user:mismatched@okta')]);
       (crudClient.createEntitiesFromSource as jest.Mock).mockResolvedValue({
         created: [],
         alreadyExists: [],
@@ -1113,15 +1017,7 @@ describe('score_base_entities', () => {
 
       const writer = buildWriter();
 
-      const summary = await scoreBaseEntities({
-        pageTimings: createPageStepTimings(),
-        esClient,
-        crudClient,
-        logger,
-        writer,
-        createMissingEntities: true,
-        ...baseParams,
-      });
+      const summary = await scoreMissingUser(writer);
 
       const writtenScores = (writer.bulk as jest.Mock).mock.calls[0][0][EntityType.user];
       expect(writtenScores).toHaveLength(0);
@@ -1132,25 +1028,35 @@ describe('score_base_entities', () => {
       expect(summary.entityCreationsFailed).toBe(1);
     });
 
-    it('restores the pre-existing drop behaviour when the kill switch is off', async () => {
-      mockCompositeAggPage(esClient, ['user:phantom@okta']);
-      (esClient.esql.query as jest.Mock).mockResolvedValueOnce({
-        values: [notInStoreRow('user:phantom@okta')],
-      });
+    it('counts an entity whose alerts all failed as skipped without calling the entity store', async () => {
+      mockCompositeAggPage(esClient, ['user:failed@okta']);
+      mockEsqlPage(esClient, [
+        notInStoreRowWithCreation('user:failed@okta', userCreationFields, {
+          firstSeen: null,
+          lastSeen: null,
+        }),
+      ]);
 
       const writer = buildWriter();
 
-      const summary = await scoreBaseEntities({
-        pageTimings: createPageStepTimings(),
-        esClient,
-        crudClient,
-        logger,
-        writer,
-        createMissingEntities: false,
-        ...baseParams,
-      });
+      const summary = await scoreMissingUser(writer);
+
+      expect(crudClient.createEntitiesFromSource).not.toHaveBeenCalled();
+      expect(summary.scoresDroppedNotInStore).toBe(1);
+      expect(summary.entityCreationsSkipped).toBe(1);
+      expect(summary.entityCreationsFailed).toBe(0);
+    });
+
+    it('restores the pre-existing drop behaviour when the kill switch is off', async () => {
+      mockCompositeAggPage(esClient, ['user:phantom@okta']);
+      mockEsqlPage(esClient, [notInStoreRow('user:phantom@okta')]);
+
+      const writer = buildWriter();
+
+      const summary = await scoreMissingUser(writer, false);
 
       expect(esClient.search as jest.Mock).toHaveBeenCalledTimes(1); // composite agg page only
+      expect(jest.mocked(esClient.esql.query).mock.calls[0][0]?.query).not.toContain('creation_');
       expect(crudClient.createEntitiesFromSource).not.toHaveBeenCalled();
       const writtenScores = (writer.bulk as jest.Mock).mock.calls[0][0][EntityType.user];
       expect(writtenScores).toHaveLength(0);

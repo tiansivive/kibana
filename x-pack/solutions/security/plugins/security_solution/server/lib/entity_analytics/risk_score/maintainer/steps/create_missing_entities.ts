@@ -13,6 +13,7 @@ import type { EntityType } from '../../../../../../common/entity_analytics/types
 import type { EntityRiskScoreRecord } from '../../../../../../common/api/entity_analytics/common';
 import { fetchAlertIdentityDocs, type EntityIdSource } from '../utils/fetch_alert_identity_docs';
 import type { ScopedLogger } from '../utils/with_log_context';
+import type { BaseCreationDocs } from './base_creation_docs';
 
 interface CreateMissingEntitiesParams {
   esClient: ElasticsearchClient;
@@ -23,7 +24,9 @@ interface CreateMissingEntitiesParams {
   logger: ScopedLogger;
   /** Base scores whose entity has no entity store document. */
   missingScores: EntityRiskScoreRecord[];
-  /** Where base scoring read EUIDs from; the representative alert lookup follows it. */
+  /** Alert values the base scoring query returned for the entities missing from the store. */
+  creationDocs: BaseCreationDocs;
+  /** Where base scoring read EUIDs from; the alert search for multi-valued entities follows it. */
   entityIdSource: EntityIdSource;
   abortSignal?: AbortSignal;
 }
@@ -38,7 +41,7 @@ export interface CreateMissingEntitiesResult {
   created: string[];
   /** EUIDs that lost a create race and must use the normal update path. */
   alreadyExists: string[];
-  /** Scores with no representative alert or rejected by policy; neither reached Elasticsearch. */
+  /** Scores with no alert values to create from or rejected by policy; neither reached Elasticsearch. */
   skipped: CreateMissingEntitiesOutcome[];
   /** Requests rejected by EUID/field validation or bulk creation. */
   failed: CreateMissingEntitiesOutcome[];
@@ -53,7 +56,7 @@ const emptyResult = (): CreateMissingEntitiesResult => ({
   failed: [],
 });
 
-/** Revalidates missing score EUIDs against representative alerts because base scoring omits `postAggFilter`, then attempts policy-gated creation. */
+/** Revalidates missing score EUIDs against the alert values of the scoring query because base scoring omits `postAggFilter`, then attempts policy-gated creation. */
 export const createMissingEntities = async ({
   esClient,
   crudClient,
@@ -62,6 +65,7 @@ export const createMissingEntities = async ({
   alertFilters,
   logger,
   missingScores,
+  creationDocs,
   entityIdSource,
   abortSignal,
 }: CreateMissingEntitiesParams): Promise<CreateMissingEntitiesResult> => {
@@ -70,13 +74,21 @@ export const createMissingEntities = async ({
   }
 
   const result = emptyResult();
-  const euids = missingScores.map((score) => score.id_value);
-  const alertDocs = await fetchAlertIdentityDocs({
+  const multiValuedEuids = missingScores
+    .map((score) => score.id_value)
+    .filter((euid) => creationDocs.get(euid) === 'multi_valued');
+  if (multiValuedEuids.length > 0) {
+    logger.debug(
+      `create-if-missing: searching the alerts of ${multiValuedEuids.length} not_in_store ` +
+        `entities with a multi-valued creation field`
+    );
+  }
+  const multiValuedAlertDocs = await fetchAlertIdentityDocs({
     esClient,
     entityType,
     alertsIndex,
     alertFilters,
-    euids,
+    euids: multiValuedEuids,
     entityIdSource,
     logger,
     abortSignal,
@@ -84,7 +96,9 @@ export const createMissingEntities = async ({
 
   const requests: CreateEntityFromSourceRequest[] = [];
   for (const score of missingScores) {
-    const alertDoc = alertDocs.get(score.id_value);
+    const creationDoc = creationDocs.get(score.id_value);
+    const alertDoc =
+      creationDoc === 'multi_valued' ? multiValuedAlertDocs.get(score.id_value) : creationDoc;
     if (alertDoc) {
       requests.push({
         type: entityType,
@@ -109,7 +123,7 @@ export const createMissingEntities = async ({
 
   logger.debug(
     `create-if-missing: attempting to create ${requests.length} of ${missingScores.length} ` +
-      `not_in_store scores (${result.skipped.length} had no representative alert document)`
+      `not_in_store scores (${result.skipped.length} had no alert document to create from)`
   );
 
   const { created, alreadyExists, skipped, failed } =

@@ -24,7 +24,7 @@ const createMissingEntitiesEnabled =
 
 ## Create-If-Missing Path
 
-Base scoring discovers EUIDs from alerts (composite agg + ES|QL), which can include identifiers with no canonical entity store record — `host.id` variations, synthetic identifiers, alerts naming an entity the store never saw. Each missing EUID is re-evaluated against a real alert document and created when it passes the policy below. When `createMissingEntitiesEnabled` is disabled, these scores are **dropped** as the v1 maintainer did.
+Base scoring discovers EUIDs from alerts (composite agg + ES|QL), which can include identifiers with no canonical entity store record — `host.id` variations, synthetic identifiers, alerts naming an entity the store never saw. Each missing EUID is re-evaluated against the values of its latest alert without a failure outcome, which the scoring query returns, and created when it passes the policy below. When `createMissingEntitiesEnabled` is disabled, these scores are **dropped** as the v1 maintainer did.
 
 ```mermaid
 flowchart TD
@@ -32,9 +32,12 @@ flowchart TD
   lookup -->|yes| both["Risk index + entity store update"]
   lookup -->|no| gate{"createMissingEntitiesEnabled?"}
   gate -->|no| dropped["Dropped (kill switch enabled)"]
-  gate -->|yes| fetchDoc["fetchAlertIdentityDocs: chunked, event.outcome:failure excluded"]
-  fetchDoc -->|no document found| skipped["Skipped: no_alert_document / policy-rejected"]
+  gate -->|yes| values["Alert values returned by the scoring query: latest alert without event.outcome:failure"]
+  values -->|none returned| skipped["Skipped: no_alert_document / policy-rejected"]
+  values -->|"a creation field holds several values"| fetchDoc["fetchAlertIdentityDocs: alert search, chunked, event.outcome:failure excluded"]
+  fetchDoc -->|no document found| skipped
   fetchDoc -->|document found| policy{"getEntityCreationCandidate"}
+  values -->|values returned| policy
   policy -->|rejected| skipped
   policy -->|"accepted, EUID matches score.id_value, no reserved fields"| bulk["createEntitiesFromSource: create-only bulk"]
   policy -->|"euid_mismatch or reserved_field"| failed["Failed: euid_mismatch / reserved_field / bulk_create_failed"]
@@ -43,15 +46,17 @@ flowchart TD
   bulk -->|other bulk error| failed
 ```
 
-**Why it can't trust the maintainer's own EUID:** the ES|QL base-scoring query applies only `documentsFilter`, not `postAggFilter`. The user `postAggFilter` short-circuits on `entityIdExistsAfterLookup`, which trivially passes for any synthetic doc that already carries the candidate EUID. So the gate re-derives everything (namespace, identity fields, `event.outcome`) from a real source document instead.
+**Why it can't trust the maintainer's own EUID:** the ES|QL base-scoring query applies only `documentsFilter`, not `postAggFilter`. The user `postAggFilter` short-circuits on `entityIdExistsAfterLookup`, which trivially passes for any synthetic doc that already carries the candidate EUID. So the gate re-derives everything (namespace, identity fields, `event.outcome`) from the field values of an alert instead.
 
-`fetchAlertIdentityDocs` (`maintainer/utils/fetch_alert_identity_docs.ts`) fetches one representative alert `_source` per missing EUID, processed in sequential chunks of `ALERT_IDENTITY_DOCS_CHUNK_SIZE` (500) so a 10k-EUID page can't issue a single unbounded `terms` agg. Per chunk: a `terms` agg on the same `entity_id` Painless runtime mapping used by the composite query, with `must_not: { term: { event.outcome: failure } } }` so the newest *eligible* alert wins the `top_hits` size 1 selection (sorted by `@timestamp` desc) — without this filter, a single newer failure alert for an EUID could make `getEntityCreationCandidate` reject a candidate that has an older, eligible alert available. The in-memory policy check stays authoritative; this query filter only optimizes the selection. It pulls the **full `_source`**, not a trimmed field list — the namespace derivation reads `event.kind`, `event.category`, `event.type`, `cloud.provider`, and others beyond the identity fields themselves. Honors the maintainer's `abortSignal` between chunks, and short-circuits entirely (no query issued) for entity types with no `creatableFromSingleDocument` (via `isEntityTypeCreatableFromSingleDocument`).
+The scoring query (`getBaseScoreWithStoreJoinAndCreationESQL` in `calculate_esql_risk_scores.ts`) returns, for each entity, the earliest and latest `@timestamp` of its alerts without `event.outcome: failure` and the value of each field the entity store reads for creation in the latest of those alerts. `getCreationAlertFields` derives that field list from the entity definition, and `readBaseCreationDocs` turns the rows of entities missing from the store into a flat source document for `createEntitiesFromSource`. No second alert search runs, and entity types with no `creatableFromSingleDocument` get no creation columns.
+
+When the latest alert holds several values in a creation field, Elasticsearch returns them sorted while creation reads the first one stored in the alert, so only those entities still need the alert itself. `fetchAlertIdentityDocs` (`maintainer/utils/fetch_alert_identity_docs.ts`) fetches one alert `_source` per such EUID, processed in sequential chunks of `ALERT_IDENTITY_DOCS_CHUNK_SIZE` (500) so a 10k-EUID page can't issue a single unbounded `terms` agg. Per chunk: a `terms` agg on the same `entity_id` Painless runtime mapping used by the composite query, with `must_not: { term: { event.outcome: failure } } }` so the newest *eligible* alert wins the `top_hits` size 1 selection (sorted by `@timestamp` desc) — without this filter, a single newer failure alert for an EUID could make `getEntityCreationCandidate` reject a candidate that has an older, eligible alert available. The in-memory policy check stays authoritative; this query filter only optimizes the selection. It pulls the **full `_source`**, not a trimmed field list — the namespace derivation reads `event.kind`, `event.category`, `event.type`, `cloud.provider`, and others beyond the identity fields themselves. Honors the maintainer's `abortSignal` between chunks, and short-circuits entirely (no query issued) for entity types with no `creatableFromSingleDocument` (via `isEntityTypeCreatableFromSingleDocument`).
 
 ## Conservative Entity Creation Gate
 
 `getEntityCreationCandidate(entityType, sourceDoc)` in `entity_store/common/domain/definitions/creatable_from_single_document.ts`. The per-type rules are **not** hardcoded here — they live on each type's own definition as an optional `creatableFromSingleDocument` field (see `entity_schema.ts`), next to `postAggFilter`.
 
-The gates exist because the caller holds a **single document** rather than logs extraction's aggregation over the whole corpus — not because that document is an alert. They read plain ECS and contain no alert-specific logic, so a future non-alert single-document creator inherits the same terms. Alert-specific concerns (which index, which filters, picking the representative doc) live entirely in `fetch_alert_identity_docs.ts` on the `security_solution` side.
+The gates exist because the caller holds a **single document** rather than logs extraction's aggregation over the whole corpus — not because that document is an alert. They read plain ECS and contain no alert-specific logic, so a future non-alert single-document creator inherits the same terms. Alert-specific concerns (which index, which filters, picking the alert values) live on the `security_solution` side, in the scoring query and in `fetch_alert_identity_docs.ts`.
 
 `getEntityCreationCandidate` is a thin, generic evaluator: shared gates apply first, then the definition's own `creatableFromSingleDocument.requires`:
 
@@ -69,7 +74,7 @@ The `requires` condition is evaluated against the document *after* `fieldEvaluat
 
 Beyond `getEntityCreationCandidate`'s own rejection reasons, `createEntitiesFromSource` (`crud_client.ts`) reports a few more outcomes, split into two buckets (see `CreateEntitiesFromSourceResult` below):
 
-- **Skipped** — never reached Elasticsearch, not the caller's fault: `no_alert_document` (no representative alert doc was found for the EUID — `fetchAlertIdentityDocs` came up empty), or any policy rejection reason from the table above.
+- **Skipped** — never reached Elasticsearch, not the caller's fault: `no_alert_document` (no alert values to create from: the scoring query returned none for the EUID, or `fetchAlertIdentityDocs` came up empty for a multi-valued entity), or any policy rejection reason from the table above.
 - **Failed** — policy-eligible but not written: `euid_mismatch` (the EUID re-derived from the source document doesn't match the caller's `expectedEntityId` — for the risk-score maintainer, `score.id_value`); `reserved_field` (the caller's `fields` supplied a reserved dot-path: `entity.id`, `entity.created_by`, `entity.EngineMetadata.*`, `entity.name`, or `entity.lifecycle.*`); `bulk_create_failed` (the request passed both checks but the bulk create itself failed for a reason other than a 409 conflict, e.g. mapping/validation error).
 
 ## Write Path
@@ -79,7 +84,7 @@ Beyond `getEntityCreationCandidate`'s own rejection reasons, `createEntitiesFrom
 ```typescript
 interface CreateEntityFromSourceRequest {
   type: EntityType;
-  source: unknown;                  // representative alert _source
+  source: unknown;                  // flat object of alert field values from the scoring query, or an alert _source
   expectedEntityId: string;         // EUID the caller already routed data under (e.g. score.id_value)
   createdBy: EntityCreatedBy;       // provenance stamp
   fields?: Record<string, unknown>; // e.g. entity.risk.calculated_score; reserved dot-paths rejected
@@ -129,7 +134,7 @@ Written once, on create, never overwritten by dual-write updates. Logs extractio
 The Entity Maintainers framework funnel (`buildRiskScoreEntityMaintainerRunSummary` in `entity_maintainer_run_summary.ts`) for the base stage:
 
 - `scanned` = `scoresCalculatedBase` — all scores calculated from alerts, before the not-in-store filter.
-- `skipped` = `entitiesCreateSkipped` — not_in_store scores the create-if-missing path never attempted to write (no representative alert document, or policy-rejected).
+- `skipped` = `entitiesCreateSkipped` — not_in_store scores the create-if-missing path never attempted to write (no alert values to create from, or policy-rejected).
 - `qualified` = `scanned - skipped` — write failures stay qualified; they were never rejected up front.
 - `applied` = `scoresWrittenEntityStoreBase + entitiesCreated` — successful existing-entity updates plus successful creates, counted exactly once.
 - `failed` = `scoresFailedBase + entitiesCreateFailed` — entity-store update failures plus create-if-missing write failures (`euid_mismatch`, `reserved_field`, `bulk_create_failed`).

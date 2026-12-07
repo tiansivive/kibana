@@ -119,7 +119,16 @@ export const getBaseScoreESQL = (
   sampleSize: number,
   pageSize: number,
   index: string
-): string => {
+): string => buildBaseScoreESQL(entityType, bounds, sampleSize, pageSize, index);
+
+function buildBaseScoreESQL(
+  entityType: EntityType,
+  bounds: { lower?: string; upper?: string },
+  sampleSize: number,
+  pageSize: number,
+  index: string,
+  creationAlertFields?: readonly string[]
+): string {
   // `index` derives from the user-writable dataViewId; reject anything that could break
   // out of the FROM clause before interpolating it.
   assertValidEsqlSourceIndex(index);
@@ -169,6 +178,16 @@ export const getBaseScoreESQL = (
     `STARTS_WITH(MV_FIRST(MV_SLICE(${f}, 2, 2)), ${p}), MV_FIRST(MV_SLICE(${f}, 2, 2)), ` +
     `entity_id)`;
 
+  const renameClause = Object.entries(BASE_QUERY_RENAMES)
+    .map(([field, column]) => `${field} as ${column}`)
+    .join(',\n             ');
+  const creationEvalClause = creationAlertFields
+    ? `| EVAL ${CREATION_OK_COLUMN} = ${NOT_FAILURE}`
+    : '';
+  const creationAggregates = creationAlertFields
+    ? buildCreationAggregates(creationAlertFields)
+    : '';
+
   // Filter on entity_id (computed from cheap field evals) BEFORE the
   // CONCAT/base64 builders run, so non-matching alerts skip the per-row
   // string-allocation work.
@@ -183,31 +202,27 @@ export const getBaseScoreESQL = (
     | WHERE ${rangeClause}
     | INLINE STATS alerts_per_source = COUNT(*) BY entity_id, alert_sources
     | EVAL source_alert_count = CONCAT(TO_STRING(alerts_per_source), ":", alert_sources)
-    | RENAME kibana.alert.risk_score as risk_score,
-             kibana.alert.rule.name as rule_name,
-             kibana.alert.rule.uuid as rule_id,
-             kibana.alert.uuid as alert_id,
-             event.kind as category,
-             @timestamp as time
+    | RENAME ${renameClause}
     | EVAL rule_name_b64 = TO_BASE64(rule_name),
            category_b64 = TO_BASE64(category)
     | EVAL input = CONCAT(""" {"risk_score": """", risk_score::keyword, """", "time": """", time::keyword, """", "index": """", _index, """", "rule_name_b64": """", rule_name_b64, """\", "category_b64": """", category_b64, """\", "id": \"""", alert_id, """\" } """)
+    ${creationEvalClause}
     | STATS
         alert_count = count(risk_score),
         scores = MV_PSERIES_WEIGHTED_SUM(TOP(risk_score, ${
           sampleSize ?? DEFAULT_ALERT_SAMPLE_SIZE
         }, "desc"), ${RIEMANN_ZETA_S_VALUE}),
         risk_inputs = ${RISK_INPUTS_TOP},
-        source_alert_counts = VALUES(source_alert_count)
+        source_alert_counts = VALUES(source_alert_count)${creationAggregates}
         BY entity_id
     | SORT scores DESC
     | LIMIT ${pageSize}
   `;
 
   return query;
-};
+}
 
-/** Extends the base score query with a join of each page entity to its entity store document. */
+/** Extends the base score query with a join to the entity store. */
 export const getBaseScoreWithStoreJoinESQL = (
   entityType: EntityType,
   bounds: { lower?: string; upper?: string },
@@ -220,14 +235,65 @@ export const getBaseScoreWithStoreJoinESQL = (
   return `${baseQuery.trimEnd()}${buildStoreJoinClause(entityStoreIndex)}\n  `;
 };
 
+/** Also returns the alert values creation reads for each entity. */
+export const getBaseScoreWithStoreJoinAndCreationESQL = (
+  entityType: EntityType,
+  bounds: { lower?: string; upper?: string },
+  sampleSize: number,
+  pageSize: number,
+  index: string,
+  entityStoreIndex: string,
+  creationAlertFields: readonly string[]
+): string => {
+  const baseQuery = buildBaseScoreESQL(
+    entityType,
+    bounds,
+    sampleSize,
+    pageSize,
+    index,
+    creationAlertFields
+  );
+  return `${baseQuery.trimEnd()}${buildStoreJoinClause(entityStoreIndex, creationAlertFields)}\n  `;
+};
+
 /** The join follows the page `LIMIT`, so it looks up one page of entities and not every alert group. */
-function buildStoreJoinClause(entityStoreIndex: string): string {
+function buildStoreJoinClause(
+  entityStoreIndex: string,
+  creationAlertFields?: readonly string[]
+): string {
   assertValidEsqlSourceIndex(entityStoreIndex);
 
+  const creationColumns = creationAlertFields ? getCreationColumns(creationAlertFields) : [];
   return `
     | RENAME entity_id AS entity.id
     | LOOKUP JOIN ${entityStoreIndex} ON entity.id
-    | KEEP ${BASE_SCORE_ROW_COLUMNS.join(', ')}`;
+    | KEEP ${[...BASE_SCORE_ROW_COLUMNS, ...creationColumns].join(', ')}`;
+}
+
+const BASE_QUERY_RENAMES: Record<string, string> = {
+  'kibana.alert.risk_score': 'risk_score',
+  'kibana.alert.rule.name': 'rule_name',
+  'kibana.alert.rule.uuid': 'rule_id',
+  'kibana.alert.uuid': 'alert_id',
+  'event.kind': 'category',
+  '@timestamp': 'time',
+};
+
+// The entity store never creates an entity from a failed event.
+const NOT_FAILURE = 'NOT COALESCE(MV_CONTAINS(TO_STRING(event.outcome), "failure"), FALSE)';
+const CREATION_OK_COLUMN = 'creation_ok';
+
+// A field with several values comes back from Elasticsearch as a sorted array.
+function buildCreationAggregates(creationAlertFields: readonly string[]): string {
+  const aggregates = [
+    `${CREATION_FIRST_SEEN_COLUMN} = MIN(time) WHERE ${CREATION_OK_COLUMN}`,
+    `${CREATION_LAST_SEEN_COLUMN} = MAX(time) WHERE ${CREATION_OK_COLUMN}`,
+    ...creationAlertFields.map((field) => {
+      const column = BASE_QUERY_RENAMES[field] ?? field;
+      return `${getCreationFieldColumn(field)} = LAST(TO_STRING(${column}), time) WHERE ${CREATION_OK_COLUMN}`;
+    }),
+  ];
+  return `,\n        ${aggregates.join(',\n        ')}`;
 }
 
 /**
@@ -251,6 +317,19 @@ export const BASE_SCORE_ROW_COLUMNS = [
   'entity.id',
   ...STORE_JOIN_FIELDS,
 ] as const;
+
+export const CREATION_FIRST_SEEN_COLUMN = 'creation_first_seen';
+export const CREATION_LAST_SEEN_COLUMN = 'creation_last_seen';
+
+export const getCreationFieldColumn = (field: string): string =>
+  `creation_${field.replace(/\./g, '_')}`;
+
+/** Returns the columns that follow `BASE_SCORE_ROW_COLUMNS` in a row of a query built with creation fields. */
+export const getCreationColumns = (creationAlertFields: readonly string[]): string[] => [
+  CREATION_FIRST_SEEN_COLUMN,
+  CREATION_LAST_SEEN_COLUMN,
+  ...creationAlertFields.map(getCreationFieldColumn),
+];
 
 export const getResolutionCompositeQuery = (
   entityType: EntityType,
