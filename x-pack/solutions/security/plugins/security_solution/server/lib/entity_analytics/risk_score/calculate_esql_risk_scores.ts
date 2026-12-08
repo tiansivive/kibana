@@ -14,6 +14,10 @@ import { euid, getBuiltInEntityDefinition } from '@kbn/entity-store/common/euid_
 import { ALERT_ENTITY_ID } from '../../../../common/field_maps/field_names';
 import type { EntityType } from '../../../../common/search_strategy';
 import { DEFAULT_ALERT_SAMPLE_SIZE, MAX_INPUTS_COUNT, RIEMANN_ZETA_S_VALUE } from './constants';
+import {
+  RESOLUTION_RELATIONSHIP_TYPE,
+  SELF_RELATIONSHIP_TYPE,
+} from './maintainer/lookup/lookup_types';
 import { assertValidEsqlSourceIndex } from './validate_esql_source_index';
 
 // Ranks risk inputs by their numeric score and returns the input strings. Ranking the
@@ -444,6 +448,67 @@ export const getResolutionScoreWithTargetJoinESQLByRange = (
     RESOLUTION_SCORE_ROW_COLUMNS
   );
 
+export const getResolutionScoreFromEntityStoreESQL = ({
+  entityType,
+  bounds,
+  sampleSize,
+  pageSize,
+  alertsIndex,
+  entityStoreIndex,
+}: {
+  entityType: EntityType;
+  bounds: { lower?: string; upper: string };
+  sampleSize: number;
+  pageSize: number;
+  alertsIndex: string;
+  entityStoreIndex: string;
+}): string => {
+  assertValidEsqlSourceIndex(alertsIndex);
+  assertEsqlInterpolatableIds(
+    [bounds.lower, bounds.upper].filter((value): value is string => value !== undefined)
+  );
+
+  // The member filter on the alerts request keeps the alerts of entities outside the page's groups
+  // out of this query. Without it, an entity in no group would form a group of its own.
+  const conditions = [
+    bounds.lower ? `resolution_target_id > "${escapeEsqlStringLiteral(bounds.lower)}"` : undefined,
+    `resolution_target_id <= "${escapeEsqlStringLiteral(bounds.upper)}"`,
+  ].filter(Boolean);
+
+  // Only the alert columns the groups need go into the join, since the join's store fields would
+  // replace same-named alert fields.
+  const query = /* esql */ `
+  SET unmapped_fields="nullify";
+  FROM ${alertsIndex} METADATA _index
+    ${resolutionAlertEntityIdClauses(entityType)}
+    | RENAME @timestamp as time,
+             kibana.alert.risk_score as risk_score,
+             kibana.alert.rule.name as rule_name,
+             kibana.alert.uuid as alert_id,
+             event.kind as category
+    | KEEP _index, entity_id, time, risk_score, rule_name, alert_id, category
+    | RENAME entity_id AS entity.id
+    | LOOKUP JOIN ${entityStoreIndex} ON entity.id
+    | EVAL resolution_target_id = COALESCE(entity.relationships.resolution.resolved_to, entity.id),
+           relationship_type = CASE(
+             entity.relationships.resolution.resolved_to IS NULL,
+             "${SELF_RELATIONSHIP_TYPE}",
+             "${RESOLUTION_RELATIONSHIP_TYPE}"
+           )
+    | WHERE ${conditions.join(' AND ')}
+    | EVAL entity_id = entity.id
+    | KEEP _index, entity_id, resolution_target_id, relationship_type, time, risk_score, rule_name, alert_id, category
+    ${resolutionGroupClauses(sampleSize, pageSize)}
+  `;
+
+  return appendStoreJoin(
+    query,
+    entityStoreIndex,
+    'resolution_target_id',
+    RESOLUTION_SCORE_ROW_COLUMNS
+  );
+};
+
 const buildResolutionScoreESQL = ({
   entityType,
   membershipClause,
@@ -464,6 +529,31 @@ const buildResolutionScoreESQL = ({
   // break out of the FROM clause before interpolating it. (`lookupIndex` is engine-owned.)
   assertValidEsqlSourceIndex(alertsIndex);
 
+  // Compute entity_id (cheap), then override with the pre-stamped field when present,
+  // then LOOKUP JOIN to recover resolution_target_id, then filter on resolution_target_id
+  // BEFORE the CONCAT/base64 builders run so per-row string-allocation work only
+  // happens for alerts that belong to the page's groups.
+  // The alert timestamp is renamed before the join because lookup rows have their own
+  // @timestamp, which would otherwise replace the alert's (and null it on unmatched rows).
+  const query = /* esql */ `
+  SET unmapped_fields="nullify";
+  FROM ${alertsIndex} METADATA _index
+    ${resolutionAlertEntityIdClauses(entityType)}
+    | RENAME @timestamp as time
+    | LOOKUP JOIN ${lookupIndex} ON entity_id
+    ${membershipClause}
+    | RENAME kibana.alert.risk_score as risk_score,
+             kibana.alert.rule.name as rule_name,
+             kibana.alert.rule.uuid as rule_id,
+             kibana.alert.uuid as alert_id,
+             event.kind as category
+    ${resolutionGroupClauses(sampleSize, pageSize)}
+  `;
+
+  return query;
+};
+
+const resolutionAlertEntityIdClauses = (entityType: EntityType): string => {
   const definition = getBuiltInEntityDefinition(entityType);
   const containsIdFilter = euid.esql.getEuidDocumentsContainsIdFilter(definition);
   const fieldEvals = euid.esql.getFieldEvaluations(definition);
@@ -481,28 +571,18 @@ const buildResolutionScoreESQL = ({
     `STARTS_WITH(MV_FIRST(MV_SLICE(${f}, 2, 2)), ${p}), MV_FIRST(MV_SLICE(${f}, 2, 2)), ` +
     `entity_id)`;
 
-  // Compute entity_id (cheap), then override with the pre-stamped field when present,
-  // then LOOKUP JOIN to recover resolution_target_id, then filter on resolution_target_id
-  // BEFORE the CONCAT/base64 builders run so per-row string-allocation work only
-  // happens for alerts that belong to the page's groups.
-  // The alert timestamp is renamed before the join because lookup rows have their own
-  // @timestamp, which would otherwise replace the alert's (and null it on unmatched rows).
-  const query = /* esql */ `
-  SET unmapped_fields="nullify";
-  FROM ${alertsIndex} METADATA _index
-    | WHERE kibana.alert.risk_score IS NOT NULL AND (${containsIdFilter})
-    ${fieldEvalsClause}
-    ${euidEvalClause}
-    ${storedEuidCoalesceClause}
-    | RENAME @timestamp as time
-    | LOOKUP JOIN ${lookupIndex} ON entity_id
-    ${membershipClause}
-    | RENAME kibana.alert.risk_score as risk_score,
-             kibana.alert.rule.name as rule_name,
-             kibana.alert.rule.uuid as rule_id,
-             kibana.alert.uuid as alert_id,
-             event.kind as category
-    | EVAL rule_name_b64 = TO_BASE64(rule_name),
+  return [
+    `| WHERE kibana.alert.risk_score IS NOT NULL AND (${containsIdFilter})`,
+    fieldEvalsClause,
+    euidEvalClause,
+    storedEuidCoalesceClause,
+  ].join('\n    ');
+};
+
+const resolutionGroupClauses = (
+  sampleSize: number,
+  pageSize: number
+): string => `| EVAL rule_name_b64 = TO_BASE64(rule_name),
            category_b64 = TO_BASE64(category)
     | EVAL input = CONCAT(""" {"risk_score": """", risk_score::keyword, """", "time": """", time::keyword, """", "index": """", _index, """", "rule_name_b64": """", rule_name_b64, """\", "category_b64": """", category_b64, """\", "id": \"""", alert_id, """\" } """)
     | EVAL entity_with_rel = CONCAT(entity_id, "|", relationship_type)
@@ -515,8 +595,4 @@ const buildResolutionScoreESQL = ({
         contributing_entities_raw = VALUES(entity_with_rel)
         BY resolution_target_id
     | SORT scores DESC
-    | LIMIT ${pageSize}
-  `;
-
-  return query;
-};
+    | LIMIT ${pageSize}`;

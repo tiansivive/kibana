@@ -10,6 +10,7 @@ import type { EsqlPageProfileSummary } from './esql_page_profile';
 /** Code-defined operation dimensions keep timing aggregates bounded across pages. */
 export type PageStepTag =
   | 'discovery'
+  | 'alias'
   | 'member'
   | 'fetch'
   | 'esql'
@@ -74,6 +75,7 @@ export type PageCounter =
   | 'storeWriteFailures'
   | 'memberFilterPages'
   | 'memberFilterFallbackPages'
+  | 'aliasesRead'
   | 'entityFetchFailures'
   | 'scoresCalculated'
   | 'scoresMissingFromStore'

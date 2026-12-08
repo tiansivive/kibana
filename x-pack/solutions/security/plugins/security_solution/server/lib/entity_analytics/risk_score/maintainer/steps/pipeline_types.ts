@@ -68,8 +68,12 @@ export interface StepResult {
   scoresFailed: number;
 }
 
+export type ResolutionGroupSource =
+  | { source: 'entity_store' }
+  | { source: 'lookup_index'; lookupIndex: string };
+
 /** Phase 2 scoring summary with optional skip reason. */
 export interface ResolutionStepResult extends StepResult {
-  skippedReason?: 'lookup_empty';
+  skippedReason?: 'lookup_empty' | 'no_alias_groups';
   scores: Record<string, number>;
 }

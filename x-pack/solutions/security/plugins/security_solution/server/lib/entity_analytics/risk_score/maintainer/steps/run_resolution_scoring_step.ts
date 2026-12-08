@@ -15,10 +15,11 @@ import type { RiskScoreDataClient } from '../../risk_score_data_client';
 import {
   buildZeroResolutionScores,
   calculateResolutionEntityScores,
+  calculateResolutionEntityScoresFromEntityStore,
 } from './score_resolution_entities';
 import { persistScoresToEntityStore, persistScoresToRiskIndex } from './persist_scores';
 import type { EntityStoreRefresh } from '../../persist_risk_scores_to_entity_store';
-import type { ResolutionStepResult } from './pipeline_types';
+import type { ResolutionGroupSource, ResolutionStepResult } from './pipeline_types';
 import type { PageStepTimings } from '../instrumentation/page_timing_types';
 import type { ScopedLogger } from '../utils/with_log_context';
 
@@ -28,7 +29,7 @@ interface RunResolutionScoringParams {
   logger: ScopedLogger;
   entityType: EntityType;
   alertsIndex: string;
-  lookupIndex: string;
+  groupSource: ResolutionGroupSource;
   pageSize: number;
   sampleSize: number;
   now: string;
@@ -53,7 +54,7 @@ export const runResolutionScoringStep = async ({
   logger: runLogger,
   entityType,
   alertsIndex,
-  lookupIndex,
+  groupSource,
   pageSize,
   sampleSize,
   now,
@@ -112,13 +113,13 @@ export const runResolutionScoringStep = async ({
     }
   };
 
-  for await (const pageScores of calculateResolutionEntityScores({
+  const resolutionPages = scoreResolutionPages({
     esClient,
     crudClient,
     logger: runLogger,
     entityType,
     alertsIndex,
-    lookupIndex,
+    groupSource,
     pageSize,
     sampleSize,
     now,
@@ -128,7 +129,9 @@ export const runResolutionScoringStep = async ({
     targetEntityIds,
     alertFilters,
     pageTimings,
-  })) {
+  });
+
+  for await (const pageScores of resolutionPages) {
     if (abortSignal?.aborted) {
       runLogger.info('Resolution scoring aborted between pages');
       abortedBetweenPages = true;
@@ -145,9 +148,11 @@ export const runResolutionScoringStep = async ({
     }
   }
 
+  abortedBetweenPages ||= abortSignal?.aborted === true;
+
   // A targeted run clears the stale score of a target whose group has no alert left, instead of
-  // leaving it on screen until the next full run's `resetToZero`. A processed page means the lookup
-  // holds the targets' groups, which is exact for the single target recalculation passes.
+  // leaving it on screen until the next full run's `resetToZero`. A processed page shows that the
+  // target has a group. Callers pass one target, which makes that check exact.
   if (targetEntityIds && pagesProcessed > 0 && !abortedBetweenPages) {
     const unscoredTargetIds = targetEntityIds.filter((id) => !scoredTargetIds.has(id));
     if (unscoredTargetIds.length > 0) {
@@ -158,11 +163,12 @@ export const runResolutionScoringStep = async ({
           crudClient,
           logger: runLogger,
           entityType,
-          lookupIndex,
+          groupSource,
           now,
           calculationRunId,
           watchlistConfigs,
           resolutionTargetIds: unscoredTargetIds,
+          pageTimings,
         });
       } catch (error) {
         runLogger.warn(
@@ -176,10 +182,12 @@ export const runResolutionScoringStep = async ({
   }
 
   if (scoresWrittenRiskIndex === 0) {
+    const noGroupsReason =
+      groupSource.source === 'entity_store' ? 'no_alias_groups' : 'lookup_empty';
     const skipReason = abortedBetweenPages
       ? 'aborted'
       : pagesProcessed === 0
-        ? 'lookup_empty'
+        ? noGroupsReason
         : 'no_matching_alerts';
     runLogger.debug(
       `phase 2 resolution scoring produced no writes: reason=${skipReason}, pages=${pagesProcessed}`
@@ -189,7 +197,7 @@ export const runResolutionScoringStep = async ({
       scoresWrittenEntityStore,
       scoresFailed,
       pagesProcessed,
-      skippedReason: !abortedBetweenPages && pagesProcessed === 0 ? 'lookup_empty' : undefined,
+      skippedReason: !abortedBetweenPages && pagesProcessed === 0 ? noGroupsReason : undefined,
       scores: newScores,
     };
   }
@@ -206,3 +214,14 @@ export const runResolutionScoringStep = async ({
     scores: newScores,
   };
 };
+
+const scoreResolutionPages = ({
+  groupSource,
+  ...params
+}: Omit<
+  RunResolutionScoringParams,
+  'writer' | 'refresh' | 'entityStoreRefresh' | 'collectScores'
+>) =>
+  groupSource.source === 'entity_store'
+    ? calculateResolutionEntityScoresFromEntityStore(params)
+    : calculateResolutionEntityScores({ ...params, lookupIndex: groupSource.lookupIndex });

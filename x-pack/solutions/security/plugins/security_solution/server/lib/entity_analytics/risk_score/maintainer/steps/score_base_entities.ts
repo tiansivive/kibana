@@ -109,8 +109,7 @@ interface EuidPageResult {
  * discovers the next page's upper-bound EUID, then a single ES|QL query scores
  * every alert in the half-open EUID range `(previousUpper, currentUpper]` and joins the entity
  * store. A failed query, join included, fails the page, so a failed store read is never mistaken
- * for entities missing from the store. The Phase-0 lookup index is unused here: Phase 2
- * (resolution scoring) is its only reader.
+ * for entities missing from the store.
  *
  * When every in-scope alert carries a stamped EUID for this type, pages come from the stamped field
  * and each scoring query reads only its page's alerts. Otherwise a Painless runtime mapping derives
