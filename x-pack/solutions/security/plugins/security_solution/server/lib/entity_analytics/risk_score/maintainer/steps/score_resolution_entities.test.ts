@@ -15,7 +15,6 @@ import { MAX_RESOLUTION_TARGETS_PER_PAGE } from '../../constants';
 import {
   buildZeroResolutionScores,
   calculateResolutionEntityScores,
-  calculateResolutionEntityScoresFromEntityStore,
   fetchResolutionGroupMemberIds,
 } from './score_resolution_entities';
 import {
@@ -515,96 +514,6 @@ describe('score_resolution_entities', () => {
     expect(secondCall.search_after).toEqual(['user:b']);
   });
 
-  describe('from the entity store', () => {
-    /** Answers each alias read in order, then answers with an empty read, which ends the aliases. */
-    const mockAliasReads = (
-      reads: Array<Array<{ id: string; target: string; criticality?: string }>>
-    ) => {
-      [...reads, []].forEach((aliases) =>
-        jest.mocked(crudClient.listEntityRiskInputs).mockResolvedValueOnce({
-          entities: aliases.map(({ id, target, criticality }) => ({
-            entity: { id, relationships: { resolution: { resolved_to: target } } },
-            ...(criticality ? { asset: { criticality } } : {}),
-          })),
-          nextSearchAfter: aliases.length
-            ? [aliases[aliases.length - 1].target, aliases[aliases.length - 1].id]
-            : undefined,
-        } as Awaited<ReturnType<EntityUpdateClient['listEntityRiskInputs']>>)
-      );
-    };
-
-    const runFromEntityStore = (pageSize = 10_000) =>
-      collectPages(
-        calculateResolutionEntityScoresFromEntityStore({
-          pageTimings: createPageStepTimings(),
-          esClient,
-          crudClient,
-          logger,
-          entityType: EntityType.user,
-          alertsIndex: '.alerts-security.alerts-default',
-          pageSize,
-          sampleSize: 1000,
-          now: '2026-01-01T00:00:00.000Z',
-          calculationRunId: 'run-1',
-          watchlistConfigs: new Map(),
-          alertFilters: [],
-        })
-      );
-
-    it('scores a group split across two alias reads once, with the modifiers of all its aliases', async () => {
-      mockAliasReads([
-        [
-          { id: 'user:a1', target: 'user:t1' },
-          { id: 'user:a2', target: 'user:t2' },
-          { id: 'user:a3', target: 'user:t2' },
-        ],
-        [
-          { id: 'user:a4', target: 'user:t2', criticality: 'high_impact' },
-          { id: 'user:a5', target: 'user:t3' },
-        ],
-      ]);
-      jest
-        .mocked(esClient.esql.query)
-        .mockResolvedValueOnce({ columns: [], values: [] })
-        .mockResolvedValueOnce({
-          columns: [],
-          values: [targetRow('user:t2', { aliasId: 'user:a2' })] as FieldValue[][],
-        });
-
-      const pages = await runFromEntityStore(3);
-
-      const queriesOfGroup = jest
-        .mocked(esClient.esql.query)
-        .mock.calls.filter(([{ filter }]) => JSON.stringify(filter).includes('"user:a3"'));
-      expect(queriesOfGroup).toHaveLength(1);
-      expect(pages.flat()).toEqual([
-        expect.objectContaining({
-          id_value: 'user:t2',
-          modifiers: [
-            expect.objectContaining({
-              type: 'asset_criticality',
-              metadata: { criticality_level: 'high_impact', contributor_euid: 'user:a4' },
-            }),
-          ],
-        }),
-      ]);
-    });
-
-    it('rejects a page with more members than a terms query accepts', async () => {
-      mockAliasReads([
-        Array.from({ length: MAX_RESOLUTION_PAGE_MEMBERS }, (_, i) => ({
-          id: `user:a${i}`,
-          target: 'user:t1',
-        })),
-      ]);
-
-      await expect(runFromEntityStore()).rejects.toThrow(
-        `Resolution page has ${MAX_RESOLUTION_PAGE_MEMBERS + 1} members`
-      );
-      expect(esClient.esql.query).not.toHaveBeenCalled();
-    });
-  });
-
   describe('buildZeroResolutionScores', () => {
     const TARGET_ID = 'user:alice@ad';
     const ALIAS_ID = 'user:alice@okta';
@@ -676,7 +585,6 @@ describe('score_resolution_entities', () => {
           ],
         }),
       ]);
-      expect(esClient.search).not.toHaveBeenCalled();
     });
 
     it('builds nothing for a target that has never had a resolution score', async () => {

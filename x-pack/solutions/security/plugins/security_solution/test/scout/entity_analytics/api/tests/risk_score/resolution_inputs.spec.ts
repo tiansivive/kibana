@@ -212,9 +212,7 @@ apiTest.describe('Risk score maintainer resolution inputs', { tag: ENTITY_STORE_
       ruleId = ruleResponse.body.id;
       await waitForAlerts(esClient, 3);
 
-      // Resolution scoring reads a page's alerts through their entity ID stamp.
       expect(await getStampedEntityIds(esClient, TARGET_HOST)).toContain(TARGET_ID);
-      expect(await getStampedEntityIds(esClient, ALIAS_HOST)).toContain(ALIAS_ID);
 
       await triggerMaintainerRun(apiClient, internalHeaders, 'risk-score', { sync: true });
 

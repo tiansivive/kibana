@@ -468,15 +468,11 @@ export const getResolutionScoreFromEntityStoreESQL = ({
     [bounds.lower, bounds.upper].filter((value): value is string => value !== undefined)
   );
 
-  // The member filter on the alerts request keeps the alerts of entities outside the page's groups
-  // out of this query. Without it, an entity in no group would form a group of its own.
   const conditions = [
     bounds.lower ? `resolution_target_id > "${escapeEsqlStringLiteral(bounds.lower)}"` : undefined,
     `resolution_target_id <= "${escapeEsqlStringLiteral(bounds.upper)}"`,
   ].filter(Boolean);
 
-  // Only the alert columns the groups need go into the join, since the join's store fields would
-  // replace same-named alert fields.
   const query = /* esql */ `
   SET unmapped_fields="nullify";
   FROM ${alertsIndex} METADATA _index

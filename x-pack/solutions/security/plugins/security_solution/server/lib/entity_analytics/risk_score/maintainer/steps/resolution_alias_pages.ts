@@ -12,11 +12,7 @@ import type { PageStepTimings } from '../instrumentation/page_timing_types';
 import { normalizeModifierEntity } from '../utils/fetch_entities_by_ids';
 import type { RiskScoreModifierEntity } from './pipeline_types';
 
-export interface ResolutionAliasPage {
-  /**
-   * The distinct `resolved_to` values of the page's aliases, ascending. The last value is the upper
-   * bound of the page.
-   */
+interface ResolutionAliasPage {
   targetIds: string[];
   aliasEntities: Map<string, RiskScoreModifierEntity>;
 }
@@ -31,7 +27,6 @@ interface ReadAlias {
   entity: RiskScoreModifierEntity;
 }
 
-/** Reads the aliases of one entity type in `resolved_to` order and cuts them into pages of whole groups. */
 export const createResolutionAliasPageReader = ({
   crudClient,
   entityType,
@@ -62,9 +57,6 @@ export const createResolutionAliasPageReader = ({
       return undefined;
     }
 
-    // The last group of a read can continue in the next read, so the page stops before it. A group
-    // larger than one read gets a page of its own. All remaining pages then stay within the member
-    // filter limit.
     const firstTargetId = unpaged[0].targetId;
     const secondGroupStart = unpaged.findIndex((alias) => alias.targetId !== firstTargetId);
     const firstGroupSize = secondGroupStart === -1 ? unpaged.length : secondGroupStart;
@@ -105,8 +97,6 @@ export const createResolutionAliasPageReader = ({
       throw new Error('listEntityRiskInputs returned the same searchAfter cursor twice');
     }
 
-    // A hit without a usable entity ID produces no entity, so a read can return fewer entities than
-    // hits. Only a read with no hits marks the end of the aliases.
     exhausted = nextSearchAfter === undefined;
     searchAfter = nextSearchAfter;
     for (const input of entities) {

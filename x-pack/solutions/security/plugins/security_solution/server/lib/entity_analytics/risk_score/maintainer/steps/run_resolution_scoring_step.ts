@@ -151,8 +151,7 @@ export const runResolutionScoringStep = async ({
   abortedBetweenPages ||= abortSignal?.aborted === true;
 
   // A targeted run clears the stale score of a target whose group has no alert left, instead of
-  // leaving it on screen until the next full run's `resetToZero`. A processed page shows that the
-  // target has a group. Callers pass one target, which makes that check exact.
+  // leaving it on screen until the next full run's `resetToZero`.
   if (targetEntityIds && pagesProcessed > 0 && !abortedBetweenPages) {
     const unscoredTargetIds = targetEntityIds.filter((id) => !scoredTargetIds.has(id));
     if (unscoredTargetIds.length > 0) {

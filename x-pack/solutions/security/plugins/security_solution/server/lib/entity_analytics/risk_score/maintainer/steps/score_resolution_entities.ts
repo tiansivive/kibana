@@ -275,8 +275,6 @@ export const calculateResolutionEntityScoresFromEntityStore = async function* ({
         entityType,
         bounds: { lower: previousPageUpperBound, upper: pageUpperBound },
         sampleSize,
-        // Each page holds at most `readSize` targets, because the last group of each read moves to
-        // the next page. The `LIMIT` therefore keeps every target of the page.
         pageSize: readSize,
         alertsIndex,
         entityStoreIndex,

@@ -93,12 +93,10 @@ describe('runResolutionScoringStep', () => {
     jest.clearAllMocks();
   });
 
-  it('does not report no_alias_groups when aborted before an alias page is read', async () => {
+  it('does not report lookup_empty when aborted before first page is processed', async () => {
     const abortController = new AbortController();
     abortController.abort();
-    (calculateResolutionEntityScoresFromEntityStore as jest.Mock).mockReturnValue(
-      toAsyncGenerator([])
-    );
+    (calculateResolutionEntityScores as jest.Mock).mockReturnValue(toAsyncGenerator([[]]));
 
     const result = await runResolutionScoringStep({
       pageTimings: createPageStepTimings(),
@@ -107,7 +105,7 @@ describe('runResolutionScoringStep', () => {
       logger,
       entityType: EntityType.host,
       alertsIndex: '.alerts-security.alerts-default',
-      groupSource: entityStoreGroups,
+      groupSource: lookupGroups,
       pageSize: 1000,
       sampleSize: 1000,
       now: '2026-01-01T00:00:00.000Z',
@@ -118,6 +116,12 @@ describe('runResolutionScoringStep', () => {
       alertFilters: [],
     });
 
+    expect(calculateResolutionEntityScores).toHaveBeenCalledWith(
+      expect.objectContaining({
+        abortSignal: abortController.signal,
+        alertFilters: [],
+      })
+    );
     expect(result).toEqual({
       scoresWrittenRiskIndex: 0,
       scoresWrittenEntityStore: 0,
@@ -128,11 +132,8 @@ describe('runResolutionScoringStep', () => {
     });
   });
 
-  it.each([
-    ['lookup_empty', lookupGroups, calculateResolutionEntityScores],
-    ['no_alias_groups', entityStoreGroups, calculateResolutionEntityScoresFromEntityStore],
-  ])('reports %s when no pages are returned', async (skippedReason, groupSource, pageSource) => {
-    (pageSource as jest.Mock).mockReturnValue(toAsyncGenerator([]));
+  it('reports lookup_empty when no lookup pages are returned', async () => {
+    (calculateResolutionEntityScores as jest.Mock).mockReturnValue(toAsyncGenerator([]));
 
     const result = await runResolutionScoringStep({
       pageTimings: createPageStepTimings(),
@@ -141,7 +142,7 @@ describe('runResolutionScoringStep', () => {
       logger,
       entityType: EntityType.host,
       alertsIndex: '.alerts-security.alerts-default',
-      groupSource,
+      groupSource: lookupGroups,
       pageSize: 1000,
       sampleSize: 1000,
       now: '2026-01-01T00:00:00.000Z',
@@ -156,7 +157,7 @@ describe('runResolutionScoringStep', () => {
       scoresWrittenEntityStore: 0,
       scoresFailed: 0,
       pagesProcessed: 0,
-      skippedReason,
+      skippedReason: 'lookup_empty',
       scores: {},
     });
   });
@@ -205,6 +206,7 @@ describe('runResolutionScoringStep', () => {
 
   describe('zero resolution scores', () => {
     const TARGET_ID = 'host:target-1';
+    const OTHER_TARGET_ID = 'host:target-2';
     const zeroScore = createRiskScore({
       id_value: TARGET_ID,
       calculated_score: 0,
@@ -259,6 +261,18 @@ describe('runResolutionScoringStep', () => {
       );
       // The zero has no related entities, so the API reports no resolution score, as before.
       expect(result).toEqual(expect.objectContaining({ scoresWrittenRiskIndex: 1, scores: {} }));
+    });
+
+    it('asks for zeros only for the targets that got no score', async () => {
+      jest
+        .mocked(calculateResolutionEntityScoresFromEntityStore)
+        .mockReturnValue(scorePages([[createRiskScore({ id_value: TARGET_ID })]]));
+
+      await run({ targetEntityIds: [TARGET_ID, OTHER_TARGET_ID] });
+
+      expect(buildZeroResolutionScores).toHaveBeenCalledWith(
+        expect.objectContaining({ resolutionTargetIds: [OTHER_TARGET_ID] })
+      );
     });
 
     it('writes no zero when the target scored but the write failed', async () => {

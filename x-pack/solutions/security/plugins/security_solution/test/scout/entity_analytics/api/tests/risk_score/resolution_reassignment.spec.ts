@@ -36,8 +36,7 @@ const ALIAS_HOST = 'risk-reassign-alias';
 const OLD_TARGET_ID = `host:${OLD_TARGET_HOST}`;
 const NEW_TARGET_ID = `host:${NEW_TARGET_HOST}`;
 const ALIAS_ID = `host:${ALIAS_HOST}`;
-// The old target has no aliases left after the move. Its alerts outscore the new group's, so if
-// they reached the query the old target would take the page's only result slot.
+// More alerts than the new group's two, so the old target outscores it on a shared page.
 const OLD_TARGET_ALERTS = 3;
 const RULE_NAME = 'Risk resolution reassignment rule';
 // Rule execution, alert polling and two synchronous maintainer runs don't fit the 60s default.
@@ -137,7 +136,7 @@ apiTest.describe(
       );
       expect([200, 201]).toContain(initResponse.statusCode);
 
-      // One target per page leaves a single result slot.
+      // One target per page makes the old target and the new group compete for the same page.
       const configResponse = await apiClient.post(
         `${RISK_ENGINE_CONFIGURATION_URL}?overwrite=true`,
         {
@@ -253,7 +252,6 @@ apiTest.describe(
         await seedAliasHostEntity(esClient, NEW_TARGET_ID);
         await triggerMaintainerRun(apiClient, internalHeaders, 'risk-score', { sync: true });
 
-        // The old target has no alias left, so the second run must not score it again.
         expect(await countPositiveResolutionScores(esClient, OLD_TARGET_ID)).toBe(1);
         expect(await countPositiveResolutionScores(esClient, NEW_TARGET_ID)).toBe(1);
       }

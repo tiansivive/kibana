@@ -88,14 +88,24 @@ export const RISK_SCORING_REQUEST_TIMEOUT = '5m';
 export const MAX_RESOLUTION_MEMBER_FETCH_COUNT = 10_000;
 
 /**
- * Maximum number of entities read from the entity store in one request. `fetchEntitiesByIds` uses
- * it as its chunk size, which keeps `size` within the default `index.max_result_window` of 10,000.
- * The unused lookup index build uses it as its page size.
+ * Page size for entity store cursor-mode (`search_after`) reads.
+ *
+ * Bounded only by `index.max_result_window` (default 10,000) when the cursor's
+ * implicit `from` is 0 — which is the case for `search_after`. We sit at that
+ * cap.
+ *
+ * Phase 0 lookup build uses this directly. Phase 1 base scoring is driven by
+ * the lookup index (cursor-paginated via ES|QL output on `entity_id`) and
+ * doesn't read the entity store directly anymore — see
+ * `score_base_entities.ts` for the `WHERE entity_id IN (...)` scoring path.
  */
 export const MAX_ENTITY_SEARCH_PAGE_SIZE = 10_000;
 
 /**
- * Maximum number of resolution targets scored per ES|QL pass, and the read size for aliases.
- * 10,000 matches the ES|QL row-output cap, so the in-query LIMIT never truncates.
+ * Maximum number of resolution target IDs scored per ES|QL pass.
+ *
+ * The effective ceiling on this count is
+ * `index.max_terms_count` (default 65,536). 10,000 fits well within that and
+ * matches the ES|QL row-output cap so the in-query LIMIT never truncates.
  */
 export const MAX_RESOLUTION_TARGETS_PER_PAGE = 10_000;
