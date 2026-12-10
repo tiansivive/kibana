@@ -7,10 +7,12 @@
 
 import {
   BASE_SCORE_ROW_COLUMNS,
+  BASE_STORED_SCORE_FIELDS,
   RESOLUTION_SCORE_ROW_COLUMNS,
+  RESOLUTION_STORED_SCORE_FIELDS,
 } from '../../calculate_esql_risk_scores';
 import { extractModifiersFromEntity } from '../../modifiers/apply_modifiers_from_entities';
-import { readStoreJoin } from './store_join';
+import { readStoredScores, readStoreJoin, unchangedScoreIds } from './store_join';
 import { parseEsqlBaseScoreRow } from './parse_esql_row';
 import { JOINED_ROW_COLUMNS, inStoreRow, joinedRow, targetRow } from './base_score_rows.mock';
 
@@ -100,5 +102,79 @@ describe('readStoreJoin', () => {
     expect(entities.get('host:t')?.entity?.relationships?.resolution?.resolved_to).toBe(
       'host:root'
     );
+  });
+});
+
+describe('readStoredScores', () => {
+  it('reads the base score held by each store document, and leaves out entities that are not in the store', () => {
+    const stored = readStoredScores(
+      [
+        inStoreRow('host:a', { stored: { level: 'High', score: 71.5, scoreNorm: 42.25 } }),
+        joinedRow('host:phantom', { stored: { level: 'High', score: 1, scoreNorm: 1 } }),
+      ],
+      BASE_SCORE_ROW_COLUMNS,
+      BASE_STORED_SCORE_FIELDS
+    );
+
+    expect([...stored.entries()]).toStrictEqual([
+      ['host:a', { level: 'High', score: 71.5, scoreNorm: 42.25 }],
+    ]);
+  });
+
+  it('reads the resolution score of a target from the resolution fields', () => {
+    const stored = readStoredScores(
+      [targetRow('host:t', { stored: { level: 'Low', score: 10, scoreNorm: 5 } })],
+      RESOLUTION_SCORE_ROW_COLUMNS,
+      RESOLUTION_STORED_SCORE_FIELDS
+    );
+
+    expect(stored.get('host:t')).toStrictEqual({ level: 'Low', score: 10, scoreNorm: 5 });
+  });
+
+  it('keeps an entity that is in the store but was never scored, with no score values', () => {
+    const stored = readStoredScores(
+      [inStoreRow('host:a')],
+      BASE_SCORE_ROW_COLUMNS,
+      BASE_STORED_SCORE_FIELDS
+    );
+
+    expect(stored.get('host:a')).toStrictEqual({
+      level: undefined,
+      score: undefined,
+      scoreNorm: undefined,
+    });
+  });
+});
+
+describe('unchangedScoreIds', () => {
+  const score = {
+    id_value: 'host:a',
+    calculated_level: 'High' as const,
+    calculated_score: 0.1,
+    calculated_score_norm: 0.2,
+  };
+  const stored = {
+    level: 'High',
+    score: Math.fround(0.1),
+    scoreNorm: Math.fround(0.2),
+  };
+
+  it('treats a score as unchanged when the store holds it at single precision', () => {
+    expect(unchangedScoreIds([score], new Map([['host:a', stored]]))).toStrictEqual(
+      new Set(['host:a'])
+    );
+  });
+
+  it.each([
+    ['level', { ...stored, level: 'Moderate' }],
+    ['score', { ...stored, score: Math.fround(0.3) }],
+    ['normalized score', { ...stored, scoreNorm: Math.fround(0.3) }],
+  ])('treats a score as changed when the %s differs', (_field, differing) => {
+    expect(unchangedScoreIds([score], new Map([['host:a', differing]]))).toStrictEqual(new Set());
+  });
+
+  it('treats a score as changed when the store has no score for the entity', () => {
+    expect(unchangedScoreIds([score], new Map())).toStrictEqual(new Set());
+    expect(unchangedScoreIds([score], new Map([['host:a', {}]]))).toStrictEqual(new Set());
   });
 });

@@ -501,6 +501,127 @@ describe('score_base_entities', () => {
     });
   });
 
+  describe('scoreBaseEntities unchanged scores', () => {
+    const writer = (): RiskEngineDataWriter =>
+      ({
+        bulk: jest.fn().mockImplementation(async (params: Record<string, unknown[]>) => {
+          const [scores] = Object.values(params);
+          return { errors: [], docs_written: scores.length, took: 1 };
+        }),
+      }) as unknown as RiskEngineDataWriter;
+
+    const scorePage = (
+      rows: unknown[][],
+      riskWriter: RiskEngineDataWriter,
+      options: { skipUnchangedStoreWrites?: boolean } = {}
+    ) => {
+      mockCompositeAggPage(esClient, ['user:a@okta', 'user:b@okta', 'user:c@okta']);
+      (esClient.esql.query as jest.Mock).mockResolvedValueOnce({ values: rows });
+      const pageTimings = createPageStepTimings();
+      return scoreBaseEntities({
+        pageTimings,
+        esClient,
+        crudClient,
+        logger,
+        writer: riskWriter,
+        createMissingEntities: false,
+        ...options,
+        ...baseParams,
+      }).then((summary) => ({ summary, pageTimings }));
+    };
+
+    const storeWrittenIds = (): string[] =>
+      jest
+        .mocked(crudClient.bulkUpdateEntity)
+        .mock.calls.flatMap(([{ objects }]) => objects.map(({ doc }) => doc.entity?.id ?? ''));
+
+    const storedScoresAfterFirstRun = async () => {
+      const firstWriter = writer();
+      await scorePage([inStoreRow('user:a@okta')], firstWriter);
+      const [first] = jest.mocked(firstWriter.bulk).mock.calls[0][0][EntityType.user] ?? [];
+      jest.mocked(crudClient.bulkUpdateEntity).mockClear();
+      return {
+        level: first.calculated_level,
+        score: Math.fround(first.calculated_score),
+        scoreNorm: Math.fround(first.calculated_score_norm),
+      };
+    };
+
+    const secondRunRows = (stored: Awaited<ReturnType<typeof storedScoresAfterFirstRun>>) => [
+      inStoreRow('user:a@okta', { stored }),
+      inStoreRow('user:b@okta', { stored: { ...stored, score: stored.score + 1 } }),
+      inStoreRow('user:c@okta'),
+    ];
+
+    it('leaves the scores the store already holds out of the entity store write, and counts them', async () => {
+      const stored = await storedScoresAfterFirstRun();
+      const secondWriter = writer();
+
+      const { summary, pageTimings } = await scorePage(secondRunRows(stored), secondWriter, {
+        skipUnchangedStoreWrites: true,
+      });
+
+      expect(storeWrittenIds()).toStrictEqual(['user:b@okta', 'user:c@okta']);
+      expect(summary.scoresUnchangedInStore).toBe(1);
+      expect(summary.scoresWrittenEntityStore).toBe(2);
+      expect(pageTimings.summary().counters).toMatchObject({
+        scoresUnchangedInStore: 1,
+        storeDocumentsWritten: 2,
+      });
+    });
+
+    it('still writes every score to the risk index', async () => {
+      const stored = await storedScoresAfterFirstRun();
+      const secondWriter = writer();
+
+      const { summary } = await scorePage(secondRunRows(stored), secondWriter, {
+        skipUnchangedStoreWrites: true,
+      });
+
+      const riskIndexIds = jest
+        .mocked(secondWriter.bulk)
+        .mock.calls[0][0][EntityType.user]?.map(({ id_value: id }) => id);
+      expect(riskIndexIds).toStrictEqual(['user:a@okta', 'user:b@okta', 'user:c@okta']);
+      expect(summary.scoresWrittenRiskIndex).toBe(3);
+    });
+
+    it('writes every score to the entity store unless asked to skip', async () => {
+      const stored = await storedScoresAfterFirstRun();
+
+      const { summary } = await scorePage(secondRunRows(stored), writer());
+
+      expect(storeWrittenIds()).toStrictEqual(['user:a@okta', 'user:b@okta', 'user:c@okta']);
+      expect(summary.scoresUnchangedInStore).toBe(0);
+    });
+
+    it('keeps the writes of the page scored before the abort signal fires', async () => {
+      const controller = new AbortController();
+      mockCompositeAggPage(esClient, ['user:a@okta'], { entity_id: 'user:a@okta' });
+      (esClient.esql.query as jest.Mock).mockImplementationOnce(async () => {
+        controller.abort();
+        return { values: [inStoreRow('user:a@okta')] };
+      });
+      const riskWriter = writer();
+
+      const summary = await scoreBaseEntities({
+        pageTimings: createPageStepTimings(),
+        esClient,
+        crudClient,
+        logger,
+        writer: riskWriter,
+        createMissingEntities: false,
+        skipUnchangedStoreWrites: true,
+        ...baseParams,
+        abortSignal: controller.signal,
+      });
+
+      expect(esClient.esql.query).toHaveBeenCalledTimes(1);
+      expect(riskWriter.bulk).toHaveBeenCalledTimes(1);
+      expect(storeWrittenIds()).toStrictEqual(['user:a@okta']);
+      expect(summary.scoresWrittenEntityStore).toBe(1);
+    });
+  });
+
   describe('scoreBaseEntities not_in_store filter', () => {
     const buildWriter = (): RiskEngineDataWriter =>
       ({

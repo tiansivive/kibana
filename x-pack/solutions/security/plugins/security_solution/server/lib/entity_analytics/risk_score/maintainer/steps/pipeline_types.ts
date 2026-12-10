@@ -56,6 +56,7 @@ export interface ScoredEntityPage {
   entityIds: string[];
   scores: EntityRiskScoreRecord[];
   entities: Map<string, RiskScoreModifierEntity>;
+  unchangedInStore: Set<string>;
   /** Alerts of this page per source, split by whether the entity is in the store. */
   alertSources: AlertSourceCounts;
 }
@@ -72,4 +73,5 @@ export interface StepResult {
 export interface ResolutionStepResult extends StepResult {
   skippedReason?: 'no_alias_groups';
   scores: Record<string, number>;
+  scoresUnchangedInStore: number;
 }

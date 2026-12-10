@@ -36,3 +36,31 @@ it('aggregates observed progress from incomplete runs without double counting sn
   });
   expect(tracker.toAggregateSummary(context)).toEqual(snapshot);
 });
+
+it('records the scores left out of the entity store write, from the stage results and from partial progress', () => {
+  const tracker = createRunMetricsTracker();
+  const completedRun = tracker.newRun();
+  tracker.recordResolution(completedRun, {
+    pagesProcessed: 1,
+    scoresWrittenRiskIndex: 4,
+    scoresWrittenEntityStore: 1,
+    scoresFailed: 0,
+    scores: {},
+    scoresUnchangedInStore: 3,
+  });
+  const failedRun = tracker.newRun();
+  const timings = createPageStepTimings();
+  timings.count('scoresUnchangedInStore', 2);
+  tracker.recordPageProgress(failedRun, 'base', timings.summary());
+
+  expect(completedRun.scoresUnchangedInStoreResolution).toBe(3);
+  expect(failedRun.scoresUnchangedInStoreBase).toBe(2);
+  expect(
+    tracker.toAggregateSummary({
+      namespace: 'default',
+      durationMs: 10,
+      entityTypesProcessed: 2,
+      idBasedRiskScoringEnabled: true,
+    })
+  ).toMatchObject({ scoresUnchangedInStoreBase: 2, scoresUnchangedInStoreResolution: 3 });
+});

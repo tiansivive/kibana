@@ -519,6 +519,7 @@ const executeEntityTypeRun = async ({
           writer: runConfig.writer,
           // The run never reads these writes back; one refresh before reset-to-zero covers them.
           entityStoreRefresh: false,
+          skipUnchangedStoreWrites: true,
           pageTimings: basePageTimings,
         }),
     });
@@ -532,6 +533,7 @@ const executeEntityTypeRun = async ({
       entitiesCreated: baseSummary.entitiesCreated,
       entityCreationsSkipped: baseSummary.entityCreationsSkipped,
       entityCreationsFailed: baseSummary.entityCreationsFailed,
+      scoresUnchangedInStore: baseSummary.scoresUnchangedInStore,
     });
     frameworkTelemetryStages.push({
       name: 'base',
@@ -609,6 +611,7 @@ const executeEntityTypeRun = async ({
             writer: runConfig.writer,
             alertFilters,
             entityStoreRefresh: false,
+            skipUnchangedStoreWrites: true,
             pageTimings: resolutionPageTimings,
           }),
       });
@@ -627,6 +630,7 @@ const executeEntityTypeRun = async ({
         resolutionStage.success({
           pagesProcessed: resolutionResult.pagesProcessed,
           scoresWritten: resolutionResult.scoresWrittenRiskIndex,
+          scoresUnchangedInStore: resolutionResult.scoresUnchangedInStore,
         });
         frameworkTelemetryStages.push({
           name: 'resolution',

@@ -51,6 +51,7 @@ describe('createRiskScoreMaintainer run', () => {
     entitiesCreated: 0,
     entityCreationsSkipped: 0,
     entityCreationsFailed: 0,
+    scoresUnchangedInStore: 0,
     alertSources: {},
   };
 
@@ -134,6 +135,37 @@ describe('createRiskScoreMaintainer run', () => {
     );
     expect(runResolutionScoringStep).toHaveBeenCalledWith(
       expect.objectContaining({ entityStoreRefresh: false })
+    );
+  });
+
+  it('leaves unchanged scores out of the base and resolution entity store writes', async () => {
+    await runMaintainer();
+
+    expect(scoreBaseEntities).toHaveBeenCalledWith(
+      expect.objectContaining({ skipUnchangedStoreWrites: true })
+    );
+    expect(runResolutionScoringStep).toHaveBeenCalledWith(
+      expect.objectContaining({ skipUnchangedStoreWrites: true })
+    );
+  });
+
+  it('reports how many scores each stage left out of the entity store write', async () => {
+    jest.mocked(scoreBaseEntities).mockResolvedValue({ ...summary, scoresUnchangedInStore: 5 });
+    jest.mocked(runResolutionScoringStep).mockResolvedValue({
+      ...summary,
+      scoresUnchangedInStore: 3,
+      skippedReason: undefined,
+    } as Awaited<ReturnType<typeof runResolutionScoringStep>>);
+
+    await runMaintainer();
+
+    expect(reportEvent).toHaveBeenCalledWith(
+      RISK_SCORE_MAINTAINER_STAGE_SUMMARY_EVENT.eventType,
+      expect.objectContaining({ stage: 'phase1_base_scoring', scoresUnchangedInStore: 5 })
+    );
+    expect(reportEvent).toHaveBeenCalledWith(
+      RISK_SCORE_MAINTAINER_STAGE_SUMMARY_EVENT.eventType,
+      expect.objectContaining({ stage: 'phase2_resolution_scoring', scoresUnchangedInStore: 3 })
     );
   });
 
