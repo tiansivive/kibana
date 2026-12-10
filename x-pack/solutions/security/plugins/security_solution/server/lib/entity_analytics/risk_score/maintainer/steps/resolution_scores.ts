@@ -13,10 +13,8 @@ import { ENGINE_METADATA_TYPE_FIELD } from '@kbn/entity-store/server';
 import type { EntityUpdateClient } from '@kbn/entity-store/server';
 import type { EntityType } from '../../../../../../common/entity_analytics/types';
 import type { WatchlistObject } from '../../../../../../common/api/entity_analytics/watchlists/management/common.gen';
-import type { EntityRiskScoreRecord } from '../../../../../../common/api/entity_analytics/common';
 import {
   RESOLUTION_SCORE_ROW_COLUMNS,
-  RESOLUTION_STORED_SCORE_FIELDS,
   getResolutionPageScoreESQL,
 } from '../../calculate_esql_risk_scores';
 import { MAX_RESOLUTION_TARGETS_PER_PAGE, RISK_SCORING_REQUEST_TIMEOUT } from '../../constants';
@@ -25,14 +23,13 @@ import type { PageStepTimings } from '../instrumentation/page_timing_types';
 import type { ScopedLogger } from '../utils/with_log_context';
 import { parseEsqlResolutionScoreRow } from './parse_esql_row';
 import type { ParsedResolutionScore } from './parse_esql_row';
-import type { RiskScoreModifierEntity } from './pipeline_types';
+import type { RiskScoreModifierEntity, ScoredEntityPage } from './pipeline_types';
 import {
   MAX_RESOLUTION_PAGE_MEMBERS,
   getResolutionPageMemberFilter,
 } from './resolution_member_filter';
 import { applyResolutionModifiers } from './score_resolution_entities';
-import { readStoredScores, readStoreJoin, unchangedScoreIds } from './store_join';
-import type { StoredRiskScore } from './store_join';
+import { readStoreJoin } from './store_join';
 
 export interface ResolutionScoring {
   esClient: ElasticsearchClient;
@@ -68,12 +65,6 @@ interface MemberFetchCursor {
 interface Scored {
   parsedScores: ParsedResolutionScore[];
   memberEntities: Map<string, RiskScoreModifierEntity>;
-  storedScores: Map<string, StoredRiskScore>;
-}
-
-export interface ResolutionPageScores {
-  scores: EntityRiskScoreRecord[];
-  unchangedInStore: Set<string>;
 }
 
 export const RESOLVED_TO = 'entity.relationships.resolution.resolved_to';
@@ -87,11 +78,11 @@ export function aliasesOf(targetIds: string[]): QueryDslQueryContainer {
 export async function* calculateResolutionGroupScores(
   scoring: ResolutionScoring,
   aliasFilter: QueryDslQueryContainer
-): AsyncGenerator<ResolutionPageScores> {
+): AsyncGenerator<Pick<ScoredEntityPage, 'scores' | 'entities'>> {
   const { pageTimings, entityType, now, calculationRunId, watchlistConfigs } = scoring;
   const limit = resolutionPageLimit(scoring.pageSize);
   for await (const page of resolutionPages(scoring, aliasFilter, limit)) {
-    const { storedScores, ...scored } = await scorePage(scoring, limit, page);
+    const scored = await scorePage(scoring, limit, page);
     const scores = applyResolutionModifiers({
       ...scored,
       now,
@@ -100,7 +91,7 @@ export async function* calculateResolutionGroupScores(
       watchlistConfigs,
       pageTimings,
     });
-    yield { scores, unchangedInStore: unchangedScoreIds(scores, storedScores) };
+    yield { scores, entities: scored.memberEntities };
   }
 }
 
@@ -265,19 +256,13 @@ function parsePage(
   alertsIndex: string,
   sampleSize: number
 ): Scored {
-  const { parsedScores, targets, storedScores } = pageTimings.timeSync(['parse'], () => ({
+  const { parsedScores, targets } = pageTimings.timeSync(['parse'], () => ({
     parsedScores: rows.map(parseEsqlResolutionScoreRow(alertsIndex, sampleSize)),
     targets: readStoreJoin(rows, RESOLUTION_SCORE_ROW_COLUMNS),
-    storedScores: readStoredScores(
-      rows,
-      RESOLUTION_SCORE_ROW_COLUMNS,
-      RESOLUTION_STORED_SCORE_FIELDS
-    ),
   }));
   pageTimings.count('targetsMissingFromStore', parsedScores.length - targets.size);
   return {
     parsedScores,
     memberEntities: new Map<string, RiskScoreModifierEntity>([...targets, ...aliases]),
-    storedScores,
   };
 }

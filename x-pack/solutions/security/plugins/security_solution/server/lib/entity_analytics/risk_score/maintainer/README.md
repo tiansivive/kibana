@@ -84,18 +84,13 @@ reset as before.
 
 ## Unchanged scores
 
-The store join also returns the score each store document holds: `entity.risk.*` for base scoring,
-and the target's `entity.relationships.resolution.risk.*` for resolution scoring. In a full run,
-the maintainer leaves a score out of the entity store write when the store already holds it. The
-risk index still receives every score. Single-entity recalculations write every score.
-
-A score counts as unchanged when its level matches and its score and normalized score match at
-single precision, which is how the store keeps them. An entity whose document has no stored score
-is written.
+The store join also returns the score each store document holds, and the entity store write leaves
+out the scores it already holds. The risk index still receives every score. Scores are compared at
+single precision, which is how the store keeps them, and an entity with no stored score is written.
 
 Each page's store write is acknowledged before the next page starts. A run that is cancelled or
-fails keeps the writes of its earlier pages. The next run compares with the store, so it writes
-only the scores that still differ, including those of a failed bulk item.
+fails keeps the writes of its earlier pages, and the next run writes only the scores that still
+differ.
 
 The entity store sets `@timestamp` on every update, so a document whose score is left out keeps its
 previous `@timestamp`.

@@ -13,7 +13,6 @@ import type { WatchlistObject } from '../../../../../../common/api/entity_analyt
 import type { RiskEngineDataWriter } from '../../risk_engine_data_writer';
 import {
   BASE_SCORE_ROW_COLUMNS,
-  BASE_STORED_SCORE_FIELDS,
   getEuidCompositeQuery,
   getBaseScoreWithStoreJoinESQL,
   type EuidCompositeAggregation,
@@ -26,8 +25,7 @@ import {
 import { RISK_SCORING_REQUEST_TIMEOUT } from '../../constants';
 import type { ParsedRiskScore } from './parse_esql_row';
 import { parseEsqlBaseScoreRow } from './parse_esql_row';
-import { readStoredScores, readStoreJoin, unchangedScoreIds } from './store_join';
-import type { StoredRiskScore } from './store_join';
+import { readStoreJoin, scoreChanged } from './store_join';
 import type { AlertSourceCounts } from './tally_alert_sources';
 import { mergeAlertSourceCounts, buildSourceCountsResult } from './tally_alert_sources';
 import { applyScoreModifiersFromEntities } from '../../modifiers/apply_modifiers_from_entities';
@@ -65,7 +63,6 @@ interface ScoreAndPersistBaseEntitiesParams extends ScoreBaseEntitiesParams {
   refresh?: Parameters<typeof persistScoresToRiskIndex>[0]['refresh'];
   /** Entity store `refresh` for the per-page writes. Omit to wait, as single-entity runs do. */
   entityStoreRefresh?: EntityStoreRefresh;
-  skipUnchangedStoreWrites?: boolean;
   /** When true, populate `scores` in the summary. Omit for full-population runs. */
   collectScores?: boolean;
 }
@@ -173,7 +170,7 @@ export const calculateBaseEntityScores = async function* ({
     afterKey = pageResult.afterKey;
     // The client resolves the index name once and reuses it, so only the first page pays for it.
     const entityStoreIndex = await crudClient.latestIndexName();
-    const { scores, entities, storedScores, profileSummary } = await scorePageFromAlerts({
+    const { scores, entities, profileSummary } = await scorePageFromAlerts({
       esClient,
       entityType,
       bounds: { lower: previousPageUpperBound, upper: pageResult.upperBound },
@@ -196,7 +193,6 @@ export const calculateBaseEntityScores = async function* ({
         applyBaseScoreModifiers({
           scores,
           entities,
-          storedScores,
           now,
           entityType,
           calculationRunId,
@@ -213,7 +209,6 @@ export const scoreBaseEntities = async ({
   createMissingEntities: createMissingEntitiesEnabled,
   refresh,
   entityStoreRefresh,
-  skipUnchangedStoreWrites = false,
   collectScores,
   pageTimings,
   ...params
@@ -303,9 +298,9 @@ export const scoreBaseEntities = async ({
       refresh,
       pageTimings,
     });
-    const changedStoreScores = skipUnchangedStoreWrites
-      ? entityStoreScores.filter((score) => !page.unchangedInStore.has(score.id_value))
-      : entityStoreScores;
+    const changedStoreScores = entityStoreScores.filter((score) =>
+      scoreChanged(score, page.entities.get(score.id_value)?.entity?.risk)
+    );
     const unchangedCount = entityStoreScores.length - changedStoreScores.length;
     scoresUnchangedInStore += unchangedCount;
     pageTimings.count('scoresUnchangedInStore', unchangedCount);
@@ -444,7 +439,6 @@ const scorePageFromAlerts = async ({
 }): Promise<{
   scores: ParsedRiskScore[];
   entities: Map<string, RiskScoreModifierEntity>;
-  storedScores: Map<string, StoredRiskScore>;
   profileSummary?: EsqlPageProfileSummary;
 }> => {
   const query = getBaseScoreWithStoreJoinESQL(
@@ -484,7 +478,6 @@ const scorePageFromAlerts = async ({
     ...pageTimings.timeSync(['parse'], () => ({
       scores: rows.map(parseEsqlBaseScoreRow(alertsIndex, sampleSize)),
       entities: readStoreJoin(rows, BASE_SCORE_ROW_COLUMNS),
-      storedScores: readStoredScores(rows, BASE_SCORE_ROW_COLUMNS, BASE_STORED_SCORE_FIELDS),
     })),
     profileSummary: profile ? summarizeEsqlPage(esqlResponse, wallMs) : undefined,
   };
@@ -493,7 +486,6 @@ const scorePageFromAlerts = async ({
 const applyBaseScoreModifiers = ({
   scores,
   entities,
-  storedScores,
   now,
   entityType,
   calculationRunId,
@@ -501,7 +493,6 @@ const applyBaseScoreModifiers = ({
 }: {
   scores: ParsedRiskScore[];
   entities: Map<string, RiskScoreModifierEntity>;
-  storedScores: Map<string, StoredRiskScore>;
   now: string;
   entityType: EntityType;
   calculationRunId: string;
@@ -525,7 +516,6 @@ const applyBaseScoreModifiers = ({
     entityIds: scores.map((score) => score.entity_id),
     scores: finalScores,
     entities,
-    unchangedInStore: unchangedScoreIds(finalScores, storedScores),
     alertSources: buildSourceCountsResult(scores, entities),
   };
 };

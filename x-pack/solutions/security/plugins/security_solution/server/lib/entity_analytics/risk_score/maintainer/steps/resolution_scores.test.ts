@@ -10,10 +10,8 @@ import { elasticsearchServiceMock, loggingSystemMock } from '@kbn/core/server/mo
 import type { EntityUpdateClient } from '@kbn/entity-store/server';
 import { EntityType } from '../../../../../../common/entity_analytics/types';
 import { createPageStepTimings } from '../instrumentation/page_step_timings';
-import { ALL_ALIASES, calculateResolutionGroupScores, resolutionPages } from './resolution_scores';
+import { ALL_ALIASES, resolutionPages } from './resolution_scores';
 import type { ResolutionScoring } from './resolution_scores';
-import { targetRow } from './base_score_rows.mock';
-import type { StoredScoreCells } from './base_score_rows.mock';
 
 type ListParams = Parameters<EntityUpdateClient['listEntityRiskInputs']>[0];
 
@@ -39,10 +37,7 @@ const setup = (aliases: ReturnType<typeof aliasesOf>, abortSignal: AbortSignal) 
   });
   const scoring: ResolutionScoring = {
     esClient: elasticsearchServiceMock.createElasticsearchClient(),
-    crudClient: {
-      listEntityRiskInputs,
-      latestIndexName: jest.fn().mockResolvedValue('.entities.v2.latest.default-00001'),
-    } as unknown as EntityUpdateClient,
+    crudClient: { listEntityRiskInputs } as unknown as EntityUpdateClient,
     pageTimings: createPageStepTimings(),
     logger: loggingSystemMock.createLogger(),
     abortSignal,
@@ -119,36 +114,5 @@ describe('resolutionPages', () => {
 
     expect(pages.map(targetsOf)).toEqual([['host:A']]);
     expect(listEntityRiskInputs).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('calculateResolutionGroupScores', () => {
-  const scoreTarget = async (stored?: StoredScoreCells) => {
-    const { scoring } = setup(aliasesOf([['host:A', 1]]), new AbortController().signal);
-    (scoring.esClient.esql.query as jest.Mock).mockResolvedValueOnce({
-      values: [targetRow('host:A', { aliasId: 'host:A-1', stored })],
-    });
-    return Array.fromAsync(calculateResolutionGroupScores(scoring, ALL_ALIASES));
-  };
-
-  it('reports the scores that the target documents already hold as unchanged in the store', async () => {
-    const [{ scores: scored, unchangedInStore: unchangedFirst }] = await scoreTarget();
-    const [score] = scored;
-    const stored = {
-      level: score.calculated_level,
-      score: Math.fround(score.calculated_score),
-      scoreNorm: Math.fround(score.calculated_score_norm),
-    };
-
-    const [{ unchangedInStore: unchangedSame }] = await scoreTarget(stored);
-    const [{ unchangedInStore: unchangedDifferent }] = await scoreTarget({
-      ...stored,
-      score: stored.score + 1,
-    });
-
-    expect(score.id_value).toBe('host:A');
-    expect(unchangedFirst).toStrictEqual(new Set());
-    expect(unchangedSame).toStrictEqual(new Set(['host:A']));
-    expect(unchangedDifferent).toStrictEqual(new Set());
   });
 });

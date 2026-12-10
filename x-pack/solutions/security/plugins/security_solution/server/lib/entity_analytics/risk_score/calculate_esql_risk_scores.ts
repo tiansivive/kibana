@@ -256,18 +256,6 @@ const STORE_JOIN_FIELDS = [
   'entity.attributes.watchlists',
 ] as const;
 
-export const BASE_STORED_SCORE_FIELDS = {
-  level: 'entity.risk.calculated_level',
-  score: 'entity.risk.calculated_score',
-  scoreNorm: 'entity.risk.calculated_score_norm',
-} as const;
-
-export const RESOLUTION_STORED_SCORE_FIELDS = {
-  level: 'entity.relationships.resolution.risk.calculated_level',
-  score: 'entity.relationships.resolution.risk.calculated_score',
-  scoreNorm: 'entity.relationships.resolution.risk.calculated_score_norm',
-} as const;
-
 export const BASE_SCORE_ROW_COLUMNS = [
   'alert_count',
   'scores',
@@ -275,7 +263,9 @@ export const BASE_SCORE_ROW_COLUMNS = [
   'source_alert_counts',
   'entity.id',
   ...STORE_JOIN_FIELDS,
-  ...Object.values(BASE_STORED_SCORE_FIELDS),
+  'entity.risk.calculated_level',
+  'entity.risk.calculated_score',
+  'entity.risk.calculated_score_norm',
 ] as const;
 
 export const RESOLUTION_SCORE_ROW_COLUMNS = [
@@ -285,7 +275,9 @@ export const RESOLUTION_SCORE_ROW_COLUMNS = [
   'contributing_entities_raw',
   'entity.id',
   ...STORE_JOIN_FIELDS,
-  ...Object.values(RESOLUTION_STORED_SCORE_FIELDS),
+  'entity.relationships.resolution.risk.calculated_level',
+  'entity.relationships.resolution.risk.calculated_score',
+  'entity.relationships.resolution.risk.calculated_score_norm',
   // This column should always be empty, because a target never points to another target. It is
   // read anyway in case that ever happens.
   'entity.relationships.resolution.resolved_to',

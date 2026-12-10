@@ -519,7 +519,6 @@ const executeEntityTypeRun = async ({
           writer: runConfig.writer,
           // The run never reads these writes back; one refresh before reset-to-zero covers them.
           entityStoreRefresh: false,
-          skipUnchangedStoreWrites: true,
           pageTimings: basePageTimings,
         }),
     });
@@ -611,7 +610,6 @@ const executeEntityTypeRun = async ({
             writer: runConfig.writer,
             alertFilters,
             entityStoreRefresh: false,
-            skipUnchangedStoreWrites: true,
             pageTimings: resolutionPageTimings,
           }),
       });

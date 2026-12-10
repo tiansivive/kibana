@@ -510,11 +510,7 @@ describe('score_base_entities', () => {
         }),
       }) as unknown as RiskEngineDataWriter;
 
-    const scorePage = (
-      rows: unknown[][],
-      riskWriter: RiskEngineDataWriter,
-      options: { skipUnchangedStoreWrites?: boolean } = {}
-    ) => {
+    const scorePage = (rows: unknown[][], riskWriter: RiskEngineDataWriter) => {
       mockCompositeAggPage(esClient, ['user:a@okta', 'user:b@okta', 'user:c@okta']);
       (esClient.esql.query as jest.Mock).mockResolvedValueOnce({ values: rows });
       const pageTimings = createPageStepTimings();
@@ -525,7 +521,6 @@ describe('score_base_entities', () => {
         logger,
         writer: riskWriter,
         createMissingEntities: false,
-        ...options,
         ...baseParams,
       }).then((summary) => ({ summary, pageTimings }));
     };
@@ -557,9 +552,7 @@ describe('score_base_entities', () => {
       const stored = await storedScoresAfterFirstRun();
       const secondWriter = writer();
 
-      const { summary, pageTimings } = await scorePage(secondRunRows(stored), secondWriter, {
-        skipUnchangedStoreWrites: true,
-      });
+      const { summary, pageTimings } = await scorePage(secondRunRows(stored), secondWriter);
 
       expect(storeWrittenIds()).toStrictEqual(['user:b@okta', 'user:c@okta']);
       expect(
