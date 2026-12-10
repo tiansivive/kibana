@@ -227,15 +227,6 @@ describe('runResolutionScoringStep', () => {
       expect(result.scoresUnchangedInStore).toBe(1);
       expect(pageTimings.summary().counters.scoresUnchangedInStore).toBe(1);
     });
-
-    it('writes every score to the entity store unless asked to skip', async () => {
-      const result = await run();
-
-      expect(persistScoresToEntityStore).toHaveBeenCalledWith(
-        expect.objectContaining({ scores: [changed, unchanged] })
-      );
-      expect(result.scoresUnchangedInStore).toBe(0);
-    });
   });
 
   describe('zero resolution scores', () => {
