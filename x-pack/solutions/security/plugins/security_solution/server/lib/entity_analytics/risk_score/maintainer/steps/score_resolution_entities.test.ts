@@ -125,6 +125,7 @@ describe('score_resolution_entities', () => {
     esClient = elasticsearchServiceMock.createScopedClusterClient().asCurrentUser;
     crudClient = {
       listEntities: jest.fn().mockResolvedValue({ entities: [] }),
+      listEntityRiskInputs: jest.fn(),
       latestIndexName: jest.fn().mockResolvedValue('.entities.v2.latest.default-00001'),
     } as unknown as EntityUpdateClient;
     logger = buildLogger();
@@ -514,23 +515,8 @@ describe('score_resolution_entities', () => {
   });
 
   describe('buildZeroResolutionScores', () => {
-    const LOOKUP_INDEX = '.entity_analytics.risk_score.lookup-default';
     const TARGET_ID = 'user:alice@ad';
     const ALIAS_ID = 'user:alice@okta';
-
-    const lookupMembers = (entityIds: string[]): SearchResponse => ({
-      took: 0,
-      timed_out: false,
-      _shards: { total: 1, successful: 1, failed: 0 },
-      hits: {
-        hits: entityIds.map((entityId) => ({
-          _index: LOOKUP_INDEX,
-          _id: entityId,
-          _source: { entity_id: entityId },
-          sort: [entityId],
-        })),
-      },
-    });
 
     const targetWithResolutionScore = {
       entity: {
@@ -545,13 +531,14 @@ describe('score_resolution_entities', () => {
         crudClient,
         logger,
         entityType: EntityType.user,
-        lookupIndex: LOOKUP_INDEX,
+        groupSource: { source: 'entity_store' },
         now: '2026-01-01T00:00:00.000Z',
         calculationRunId: 'run-1',
         watchlistConfigs: new Map([
           ['watchlist-alias', { name: 'contractors', managed: false, riskModifier: 1.5 }],
         ]),
         resolutionTargetIds: [TARGET_ID],
+        pageTimings: createPageStepTimings(),
       });
 
     it('carries the criticality and watchlists that sit on an alias', async () => {
@@ -559,8 +546,12 @@ describe('score_resolution_entities', () => {
         .mocked(crudClient.listEntities)
         .mockResolvedValueOnce({ entities: [targetWithResolutionScore] })
         .mockResolvedValueOnce({
+          entities: [{ entity: { id: TARGET_ID }, asset: { criticality: 'low_impact' } }],
+        });
+      jest
+        .mocked(crudClient.listEntityRiskInputs)
+        .mockResolvedValueOnce({
           entities: [
-            { entity: { id: TARGET_ID }, asset: { criticality: 'low_impact' } },
             {
               entity: {
                 id: ALIAS_ID,
@@ -570,11 +561,9 @@ describe('score_resolution_entities', () => {
               asset: { criticality: 'high_impact' },
             },
           ],
-        });
-      jest
-        .mocked(esClient.search)
-        .mockResolvedValueOnce(lookupMembers([ALIAS_ID]))
-        .mockResolvedValueOnce(lookupMembers([]));
+          nextSearchAfter: [TARGET_ID, ALIAS_ID],
+        })
+        .mockResolvedValueOnce({ entities: [], nextSearchAfter: undefined });
 
       const scores = await build();
 
@@ -605,7 +594,7 @@ describe('score_resolution_entities', () => {
         .mockResolvedValueOnce({ entities: [{ entity: { id: TARGET_ID } }] });
 
       expect(await build()).toEqual([]);
-      expect(esClient.search).not.toHaveBeenCalled();
+      expect(crudClient.listEntityRiskInputs).not.toHaveBeenCalled();
     });
 
     it('builds nothing when the target cannot be loaded for its modifiers', async () => {
@@ -615,9 +604,8 @@ describe('score_resolution_entities', () => {
         .mockResolvedValueOnce({ entities: [targetWithResolutionScore] })
         .mockRejectedValueOnce(new Error('entity store unavailable'));
       jest
-        .mocked(esClient.search)
-        .mockResolvedValueOnce(lookupMembers([ALIAS_ID]))
-        .mockResolvedValueOnce(lookupMembers([]));
+        .mocked(crudClient.listEntityRiskInputs)
+        .mockResolvedValueOnce({ entities: [], nextSearchAfter: undefined });
 
       expect(await build()).toEqual([]);
     });

@@ -464,6 +464,7 @@ export type RiskScoreMaintainerSkipReason =
   | 'risk_engine_disabled'
   | 'reset_to_zero_disabled'
   | 'lookup_empty'
+  | 'no_alias_groups'
   | 'resolution_disabled'
   | 'phase_not_available';
 export type RiskScoreMaintainerErrorKind =
@@ -645,7 +646,7 @@ export const RISK_SCORE_MAINTAINER_RUN_SUMMARY_EVENT: EventTypeOpts<{
     },
     lookupPrunedDocs: {
       type: 'long',
-      _meta: { description: 'Lookup docs pruned after reset-to-zero cleanup' },
+      _meta: { description: 'Always 0 while the lookup index is not used.' },
     },
     idBasedRiskScoringEnabled: {
       type: 'boolean',

@@ -22,6 +22,14 @@ const createMissingEntitiesEnabled =
 - **Entity Store** (`entity.risk.*`, `entity.relationships.resolution.risk.*`) — for score badges, score values, risk levels. Primary source.
 - **Risk score index** (`risk-score.risk-score-default`) — for detailed breakdowns (category scores, inputs, modifiers, Lens visualizations). Query with `useRiskScore()` hook + `score_type` filter.
 
+## Resolution Groups
+
+Resolution scoring reads its groups from the entity store, in full runs and in single-entity recalculation. It pages the aliases of one entity type (`entity.relationships.resolution.resolved_to`) through `crudClient.listEntityRiskInputs` and scores each page of whole groups with one ES|QL query that joins every alert's entity to its store document. The scoring query assumes every alert in the window carries the entity ID stamp. The modifiers of a group come from the aliases it read and from the joined store document of its target.
+
+A single-entity recalculation reads only the aliases whose `resolved_to` is the target. A target that has aliases but no scoring row gets a zero score when it already has a resolution score, with modifiers from its own document and its aliases in the store.
+
+The lookup index code stays in the repository and is unused: `steps/build_lookup_index.ts`, `lookup/lookup_index.ts`, `lookup/prune_lookup_index.ts`, `calculateResolutionEntityScores` with its query builders, `fetchResolutionGroupMemberIds`, `getResolutionPageMemberFilter` (only `MAX_RESOLUTION_PAGE_MEMBERS` from its file is live), the `lookup_index` variant of `groupSource` in `runResolutionScoringStep` and `buildZeroResolutionScores`, and the Phase 0 telemetry. On a deployment that upgrades, the old lookup index stays and is no longer pruned. Only deleting the risk engine removes it. The steps to restore the lookup code are in the maintainer README.
+
 ## Create-If-Missing Path
 
 Base scoring discovers EUIDs from alerts (composite agg + ES|QL), which can include identifiers with no canonical entity store record — `host.id` variations, synthetic identifiers, alerts naming an entity the store never saw. Each missing EUID is re-evaluated against a real alert document and created when it passes the policy below. When `createMissingEntitiesEnabled` is disabled, these scores are **dropped** as the v1 maintainer did.

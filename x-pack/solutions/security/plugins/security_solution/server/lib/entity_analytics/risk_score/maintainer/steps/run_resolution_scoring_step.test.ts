@@ -17,6 +17,7 @@ import { runResolutionScoringStep } from './run_resolution_scoring_step';
 import {
   buildZeroResolutionScores,
   calculateResolutionEntityScores,
+  calculateResolutionEntityScoresFromEntityStore,
 } from './score_resolution_entities';
 import { persistScoresToEntityStore, persistScoresToRiskIndex } from './persist_scores';
 
@@ -42,6 +43,13 @@ const createRiskScore = (
   inputs: [],
   ...overrides,
 });
+
+const lookupGroups = {
+  source: 'lookup_index',
+  lookupIndex: '.entity_analytics.risk_score.lookup-default',
+} as const;
+
+const entityStoreGroups = { source: 'entity_store' } as const;
 
 async function* toAsyncGenerator<T>(pages: T[]) {
   for (const page of pages) {
@@ -97,7 +105,7 @@ describe('runResolutionScoringStep', () => {
       logger,
       entityType: EntityType.host,
       alertsIndex: '.alerts-security.alerts-default',
-      lookupIndex: '.entity_analytics.risk_score.lookup-default',
+      groupSource: lookupGroups,
       pageSize: 1000,
       sampleSize: 1000,
       now: '2026-01-01T00:00:00.000Z',
@@ -134,7 +142,7 @@ describe('runResolutionScoringStep', () => {
       logger,
       entityType: EntityType.host,
       alertsIndex: '.alerts-security.alerts-default',
-      lookupIndex: '.entity_analytics.risk_score.lookup-default',
+      groupSource: lookupGroups,
       pageSize: 1000,
       sampleSize: 1000,
       now: '2026-01-01T00:00:00.000Z',
@@ -163,7 +171,7 @@ describe('runResolutionScoringStep', () => {
         logger,
         entityType: EntityType.host,
         alertsIndex: '.alerts-security.alerts-default',
-        lookupIndex: '.entity_analytics.risk_score.lookup-default',
+        groupSource: entityStoreGroups,
         pageSize: 1000,
         sampleSize: 1000,
         now: '2026-01-01T00:00:00.000Z',
@@ -176,7 +184,7 @@ describe('runResolutionScoringStep', () => {
 
     beforeEach(() => {
       jest
-        .mocked(calculateResolutionEntityScores)
+        .mocked(calculateResolutionEntityScoresFromEntityStore)
         .mockReturnValue(scorePages([[createRiskScore()]]));
     });
 
@@ -213,7 +221,7 @@ describe('runResolutionScoringStep', () => {
         logger,
         entityType: EntityType.host,
         alertsIndex: '.alerts-security.alerts-default',
-        lookupIndex: '.entity_analytics.risk_score.lookup-default',
+        groupSource: entityStoreGroups,
         pageSize: 1000,
         sampleSize: 1000,
         now: '2026-01-01T00:00:00.000Z',
@@ -237,16 +245,13 @@ describe('runResolutionScoringStep', () => {
     });
 
     it('writes a zero for a target whose group had nothing to score', async () => {
-      jest.mocked(calculateResolutionEntityScores).mockReturnValue(scorePages([[]]));
+      jest.mocked(calculateResolutionEntityScoresFromEntityStore).mockReturnValue(scorePages([[]]));
       jest.mocked(persistScoresToRiskIndex).mockResolvedValue(1);
 
       const result = await run();
 
       expect(buildZeroResolutionScores).toHaveBeenCalledWith(
-        expect.objectContaining({
-          resolutionTargetIds: [TARGET_ID],
-          lookupIndex: '.entity_analytics.risk_score.lookup-default',
-        })
+        expect.objectContaining({ resolutionTargetIds: [TARGET_ID] })
       );
       expect(persistScoresToRiskIndex).toHaveBeenCalledWith(
         expect.objectContaining({ scores: [zeroScore], refresh: 'wait_for' })
@@ -260,7 +265,7 @@ describe('runResolutionScoringStep', () => {
 
     it('asks for zeros only for the targets that got no score', async () => {
       jest
-        .mocked(calculateResolutionEntityScores)
+        .mocked(calculateResolutionEntityScoresFromEntityStore)
         .mockReturnValue(scorePages([[createRiskScore({ id_value: TARGET_ID })]]));
 
       await run({ targetEntityIds: [TARGET_ID, OTHER_TARGET_ID] });
@@ -273,7 +278,7 @@ describe('runResolutionScoringStep', () => {
     it('writes no zero when the target scored but the write failed', async () => {
       // Zeroing here would drop the score of a group that does have alerts.
       jest
-        .mocked(calculateResolutionEntityScores)
+        .mocked(calculateResolutionEntityScoresFromEntityStore)
         .mockReturnValue(scorePages([[createRiskScore({ id_value: TARGET_ID })]]));
       jest.mocked(persistScoresToRiskIndex).mockResolvedValue(0);
 
@@ -283,7 +288,7 @@ describe('runResolutionScoringStep', () => {
     });
 
     it('writes no zero in a full run, which leaves stale scores to resetToZero', async () => {
-      jest.mocked(calculateResolutionEntityScores).mockReturnValue(scorePages([[]]));
+      jest.mocked(calculateResolutionEntityScoresFromEntityStore).mockReturnValue(scorePages([[]]));
 
       await run({ targetEntityIds: undefined });
 
@@ -293,7 +298,7 @@ describe('runResolutionScoringStep', () => {
     it('rejects with the failure of a page and keeps the pages written before it', async () => {
       const failure = new Error('verification_exception: Unknown index');
       jest
-        .mocked(calculateResolutionEntityScores)
+        .mocked(calculateResolutionEntityScoresFromEntityStore)
         .mockReturnValue(scoreThenFail([createRiskScore({ id_value: TARGET_ID })], failure));
       jest.mocked(persistScoresToRiskIndex).mockResolvedValue(1);
 
@@ -303,8 +308,8 @@ describe('runResolutionScoringStep', () => {
       expect(buildZeroResolutionScores).not.toHaveBeenCalled();
     });
 
-    it('writes no zero when the lookup holds no group for the target', async () => {
-      jest.mocked(calculateResolutionEntityScores).mockReturnValue(scorePages([]));
+    it('writes no zero when the store holds no alias of the target', async () => {
+      jest.mocked(calculateResolutionEntityScoresFromEntityStore).mockReturnValue(scorePages([]));
 
       await run();
 
@@ -314,7 +319,7 @@ describe('runResolutionScoringStep', () => {
     it('writes no zero when the run is aborted', async () => {
       const abortController = new AbortController();
       abortController.abort();
-      jest.mocked(calculateResolutionEntityScores).mockReturnValue(scorePages([[]]));
+      jest.mocked(calculateResolutionEntityScoresFromEntityStore).mockReturnValue(scorePages([[]]));
 
       await run({ abortSignal: abortController.signal });
 
@@ -322,13 +327,15 @@ describe('runResolutionScoringStep', () => {
     });
 
     it('keeps the previous score when building the zero fails', async () => {
-      jest.mocked(calculateResolutionEntityScores).mockReturnValue(scorePages([[]]));
-      jest.mocked(buildZeroResolutionScores).mockRejectedValue(new Error('lookup unavailable'));
+      jest.mocked(calculateResolutionEntityScoresFromEntityStore).mockReturnValue(scorePages([[]]));
+      jest
+        .mocked(buildZeroResolutionScores)
+        .mockRejectedValue(new Error('entity store unavailable'));
 
       const result = await run();
 
       expect(persistScoresToRiskIndex).not.toHaveBeenCalled();
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('lookup unavailable'));
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('entity store unavailable'));
       expect(result).toEqual(
         expect.objectContaining({ scoresWrittenRiskIndex: 0, pagesProcessed: 1 })
       );

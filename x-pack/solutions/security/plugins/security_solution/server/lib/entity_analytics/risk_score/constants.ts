@@ -104,8 +104,7 @@ export const MAX_ENTITY_SEARCH_PAGE_SIZE = 10_000;
 /**
  * Maximum number of resolution target IDs scored per ES|QL pass.
  *
- * Resolution scoring still uses an `IN (...)` clause sourced from a composite
- * aggregation over the lookup index. The effective ceiling on this count is
+ * The effective ceiling on this count is
  * `index.max_terms_count` (default 65,536). 10,000 fits well within that and
  * matches the ES|QL row-output cap so the in-query LIMIT never truncates.
  */
